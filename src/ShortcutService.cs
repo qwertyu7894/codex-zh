@@ -112,12 +112,14 @@ namespace CodexZhLauncher
         }
 
         /// <summary>
-        /// 找 App 自带的 ChatGPT 图标。顺序：
-        ///   1. 已经复制到稳定路径的 codex-app.ico（AppIconRegistration 放的）
+        /// 找快捷方式要用的图标。顺序：
+        ///   1. 已经释放到稳定路径的 codex-app.ico（本工具内置图标，AppIconRegistration 放的）
         ///   2. IconDir 本身 / IconDir\app（商店包的 InstallLocation 是包根）
         ///   3. install.ExecutablePath 所在目录
         ///   4. 工具自身目录
-        /// 找到后复制到稳定路径，避免 WindowsApps 带版本号目录消失后图标变白。
+        ///
+        /// 注意 1 现在拿到的是**本工具自己的图标**，不是上游 ChatGPT 那个黑白花 ——
+        /// 快捷方式指向的是汉化版，图标就该是汉化版的。见 AppIconRegistration.FindSourceIcon。
         /// </summary>
         private static string ResolveIcon(string exePath, string workDir, string iconDir,
             string executablePath, bool stage)

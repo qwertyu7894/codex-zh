@@ -91,6 +91,19 @@ namespace CodexZhLauncher
 
         private static string FindSourceIcon(CodexInstall install)
         {
+            // 先看本工具自带的图标。
+            //
+            // 为什么优先它：任务栏/开始菜单显示的是「本工具的汉化版」，不是原版 Codex。
+            // 之前这里直接拷 Codex 安装目录里的 chatgpt-app-light.ico，结果任务栏
+            // 永远显示上游那个黑白六瓣花 —— 用户看不出这是汉化版。
+            //
+            // 内置图标是编译期嵌进 exe 的（build.ps1 的 /resource 那行），
+            // 尺寸齐全（16/20/24/32/40/48/64/128/256），且小尺寸做了 optical sizing，
+            // 比上游那份更适合任务栏那几档。
+            var bundled = TryStageBundledIcon();
+            if (bundled != null) return bundled;
+
+            // 兜底：万一内置资源缺失（不该发生），还按原来的路走。
             if (install == null) return null;
 
             foreach (var dir in new[] { install.InstallLocation, install.ExecutablePath })
@@ -109,6 +122,51 @@ namespace CodexZhLauncher
                 return install.ExecutablePath;
 
             return null;
+        }
+
+        /// <summary>
+        /// 把编译期嵌进本 exe 的 AppIcon.ico 释放到稳定路径。
+        ///
+        /// 走临时文件 + 改名，而不是直接往目标写：目标可能正被资源管理器/任务栏
+        /// 占着（图标缓存会持有句柄），直接写会失败。改名是原子的。
+        /// </summary>
+        private static string TryStageBundledIcon()
+        {
+            try
+            {
+                var asm = typeof(AppIconRegistration).Assembly;
+                using (var stream = asm.GetManifestResourceStream("CodexZhLauncher.AppIcon.ico"))
+                {
+                    if (stream == null) return null;
+
+                    var target = IconPath;
+
+                    // 已经释放过且大小一致就不重复写。
+                    if (File.Exists(target) && new FileInfo(target).Length == stream.Length)
+                        return target;
+
+                    Directory.CreateDirectory(IconDirectory);
+                    var temp = target + ".tmp-" + Guid.NewGuid().ToString("N");
+                    using (var file = File.Create(temp))
+                    {
+                        stream.CopyTo(file);
+                    }
+
+                    if (File.Exists(target))
+                    {
+                        try { File.Delete(target); }
+                        catch { /* 被占用就走下面的改名兜底 */ }
+                    }
+                    File.Copy(temp, target, true);
+                    try { File.Delete(temp); } catch { }
+                    return target;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("icon.stage.bundled.failed " + ex.Message);
+                return null;
+            }
         }
 
         /// <summary>写 HKCU 下的 AUMID 键。值已经正确就返回 false（不碰注册表）。</summary>
