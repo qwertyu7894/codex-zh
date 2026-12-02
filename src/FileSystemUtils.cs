@@ -31,6 +31,10 @@ namespace CodexZhLauncher
         private const uint CREATE_ALWAYS = 2;
         private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
         private const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
+        private const int ERROR_ACCESS_DENIED = 5;
+        private const int ERROR_SHARING_VIOLATION = 32;
+        private const int DestinationCreateAttempts = 4;
+        private const int DestinationCreateRetryDelayMs = 500;
 
         private static readonly IntPtr InvalidHandle = new IntPtr(-1);
 
@@ -122,25 +126,34 @@ namespace CodexZhLauncher
         /// <summary>
         /// 逐字节递归复制。不保留 ACL / 属性 / 时间戳（与 PowerShell 实现一致），
         /// 不跟随重解析点进死循环以外的特殊处理 —— WindowsApps 里的目录都是普通目录。
+        ///
+        /// 枚举走**严格模式**（见 <see cref="EnumerateStrict"/>）：源目录读不出来时必须
+        /// 抛异常，不能静默当成空目录。
+        ///
+        /// 为什么这条很重要：客户机真实案例（2026-12-02）里，复制只跑了 1 秒就"完成"，
+        /// 然后校验报"缺少 snapshot_blob.bin"。原因是枚举在某个层级拿到空结果，
+        /// 整棵子树被无声跳过 —— 复制函数自己认为成功了。宽松模式在删除场景是对的
+        /// （目录不存在就该跳过），在复制场景是灾难：它把"没读到"伪装成"拷完了"。
         /// </summary>
         public static void CopyTree(string source, string destination)
         {
-            CopyTreeCore(ToExtended(source), ToExtended(destination));
+            CopyTreeCore(ToExtended(source), ToExtended(destination), true);
         }
 
-        private static void CopyTreeCore(string source, string destination)
+        private static void CopyTreeCore(string source, string destination, bool isRoot)
         {
+            var entries = EnumerateStrict(source, isRoot);
             CreateDirectoryTree(destination);
 
             var buffer = new byte[8 * 1024 * 1024];
-            foreach (var entry in Enumerate(source))
+            foreach (var entry in entries)
             {
                 var sourceChild = source + @"\" + entry.Name;
                 var targetChild = destination + @"\" + entry.Name;
 
                 if ((entry.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
                 {
-                    CopyTreeCore(sourceChild, targetChild);
+                    CopyTreeCore(sourceChild, targetChild, false);
                     continue;
                 }
 
@@ -278,6 +291,54 @@ namespace CodexZhLauncher
             return result;
         }
 
+        /// <summary>
+        /// 严格枚举：读不出来就抛异常，绝不用空列表掩盖问题。
+        ///
+        /// <paramref name="allowMissing"/> 只对**复制根目录**为 true ——
+        /// 根目录都不存在说明调用方传错了路径，这本身也该报错，所以实际
+        /// 一律严格。参数留着是为了以后"复制可选子目录"的场景。
+        ///
+        /// 与宽松版 <see cref="Enumerate"/> 的分工：
+        ///   删除路径用宽松版（目录不存在 = 已经达成目标）
+        ///   复制路径用严格版（目录读不到 = 必须让用户知道）
+        /// </summary>
+        private static System.Collections.Generic.List<Entry> EnumerateStrict(
+            string extendedDirectory, bool allowMissing)
+        {
+            var result = new System.Collections.Generic.List<Entry>();
+            Win32FindData data;
+            var handle = FindFirstFileW(extendedDirectory + @"\*", out data);
+            if (handle == InvalidHandle)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if ((error == 2 || error == 3) && allowMissing) return result;
+
+                // 目录不存在(2/3)、拒绝访问(5)、路径无效(123) 都必须说出来。
+                // 尤其是 5 和 123：WindowsApps 的 ACL 限制、超长路径都会命中这里，
+                // 静默跳过会让用户看到"复制成功"却少了几个 GB。
+                throw new IOException("无法读取目录：" + extendedDirectory +
+                    "（" + new Win32Exception(error).Message + "，Win32 " + error + "）");
+            }
+
+            try
+            {
+                do
+                {
+                    if (data.FileName == "." || data.FileName == "..") continue;
+                    var entry = new Entry();
+                    entry.Name = data.FileName;
+                    entry.Attributes = data.FileAttributes;
+                    result.Add(entry);
+                }
+                while (FindNextFileW(handle, out data));
+            }
+            finally
+            {
+                FindClose(handle);
+            }
+            return result;
+        }
+
         private static FileStream OpenRead(string path)
         {
             var handle = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero,
@@ -290,12 +351,27 @@ namespace CodexZhLauncher
 
         private static FileStream OpenCreate(string path)
         {
-            var handle = CreateFileW(path, GENERIC_WRITE, 0, IntPtr.Zero,
-                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, IntPtr.Zero);
-            if (handle == InvalidHandle)
-                throw new IOException("无法创建文件（" +
-                    new Win32Exception(Marshal.GetLastWin32Error()).Message + "）");
-            return new FileStream(new SafeFileHandle(handle, true), FileAccess.Write, 1 << 20);
+            for (int attempt = 1; ; attempt++)
+            {
+                var handle = CreateFileW(path, GENERIC_WRITE, 0, IntPtr.Zero,
+                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, IntPtr.Zero);
+                if (handle != InvalidHandle)
+                {
+                    if (attempt > 1)
+                        AppLog.Write("copy.destination.create.recovered attempt=" + attempt + " path=" + path);
+                    return new FileStream(new SafeFileHandle(handle, true), FileAccess.Write, 1 << 20);
+                }
+
+                var error = new Win32Exception(Marshal.GetLastWin32Error());
+                if (error.NativeErrorCode != ERROR_ACCESS_DENIED && error.NativeErrorCode != ERROR_SHARING_VIOLATION)
+                    throw new IOException("无法创建副本文件（" + error.Message + "）", error);
+
+                if (attempt == DestinationCreateAttempts)
+                    throw new IOException("无法创建副本文件（" + error.Message + "，Win32 " + error.NativeErrorCode +
+                        "）。已自动重试 " + (attempt - 1) + " 次，请检查安全软件拦截记录和副本目录的写入权限。", error);
+
+                System.Threading.Thread.Sleep(DestinationCreateRetryDelayMs);
+            }
         }
     }
 }

@@ -60,6 +60,12 @@ namespace CodexZhLauncher
         // 必须留一个字段把失败状态撑住，否则几秒后就会被“已就绪”覆盖。
         private string lastLaunchFailure;
 
+        /// <summary>
+        /// 上次失败的诊断。界面用它显示"该做什么"，比 <see cref="lastLaunchFailure"/>
+        /// 那段技术文案有用得多。为 null 时回退到 lastLaunchFailure。
+        /// </summary>
+        private Diagnostic lastFailureDiagnostic;
+
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(
             IntPtr windowHandle,
@@ -622,7 +628,20 @@ namespace CodexZhLauncher
             // 启动失败/汉化未完全生效：保留错误状态，不要让轮询把它改成“已就绪”。
             if (!String.IsNullOrEmpty(lastLaunchFailure))
             {
-                SetStatus("上次汉化失败", lastLaunchFailure, Danger);
+                // 有诊断就用它的标题当状态栏主文案（一句话说清是什么问题），
+                // 第一步动作当副文案 —— 状态栏放不下五步，但"先做这个"能让
+                // 用户立刻知道方向。完整步骤在下方日志区。
+                if (lastFailureDiagnostic != null)
+                {
+                    var hint = lastFailureDiagnostic.Actions.Count > 0
+                        ? "先做这个：" + lastFailureDiagnostic.Actions[0]
+                        : lastFailureDiagnostic.Cause;
+                    SetStatus(lastFailureDiagnostic.Title, hint ?? "", Danger);
+                }
+                else
+                {
+                    SetStatus("上次汉化失败", lastLaunchFailure, Danger);
+                }
                 primaryLabel.Text = "重试汉化并启动";
                 primaryButton.IsEnabled = true;
                 return;
@@ -653,6 +672,7 @@ namespace CodexZhLauncher
             shutdownFailureDetail = null;
             lastLaunchReport = null;
             lastLaunchFailure = null;
+            lastFailureDiagnostic = null;
             SetBusy(true, "正在汉化并启动", "请稍候，进度会显示在下方日志中");
             AppendLog("开始启动中文版 Codex。", Accent);
             AppLog.Write("ui.launch.begin locale=zh-CN");
@@ -673,11 +693,17 @@ namespace CodexZhLauncher
                 routeMode = report.Mode;
                 launchComplete = report.Complete;
                 if (launchComplete)
+                {
                     lastLaunchFailure = null;
+                    lastFailureDiagnostic = null;
+                }
                 else
+                {
+                    lastFailureDiagnostic = report.Diagnostic;
                     lastLaunchFailure = String.IsNullOrWhiteSpace(report.Message)
                         ? "汉化未完全生效"
                         : report.Message;
+                }
 
                 if (String.Equals(report.Mode, "patch", StringComparison.Ordinal))
                 {
@@ -699,14 +725,34 @@ namespace CodexZhLauncher
                     AppendLog("语言详情：" + report.LocaleDetail, TextSecondary);
                 if (!String.IsNullOrWhiteSpace(report.MenuDetail))
                     AppendLog("菜单详情：" + report.MenuDetail, TextSecondary);
-                AppendLog(report.Message, report.Complete ? Accent : Warning);
+
+                // 失败时把诊断的分步指引逐条打进日志，一条一行 ——
+                // 日志区是纯文本，挤成一段用户读不下去。
+                if (!report.Complete && report.Diagnostic != null)
+                {
+                    AppendLog(report.Diagnostic.Title, Danger);
+                    if (!String.IsNullOrWhiteSpace(report.Diagnostic.Cause))
+                        AppendLog(report.Diagnostic.Cause, TextSecondary);
+                    for (int i = 0; i < report.Diagnostic.Actions.Count; i++)
+                        AppendLog((i + 1).ToString() + ". " + report.Diagnostic.Actions[i], Warning);
+                }
+                else
+                {
+                    AppendLog(report.Message, report.Complete ? Accent : Warning);
+                }
             }
             catch (Exception ex)
             {
-                lastLaunchFailure = ex.Message;
-                SetStatus("启动失败", ex.Message, Danger);
-                AppendLog("启动失败：" + ex.Message, Danger);
-                AppLog.Write("launch.ui.failed " + ex);
+                // 这一层接的是协调器本身抛的异常（探测、启动进程等），
+                // 不是 PatchInstaller 已经分类过的失败 —— 那些走 report.Diagnostic。
+                lastFailureDiagnostic = Diagnostics.FromException(ex, "启动");
+                lastLaunchFailure = lastFailureDiagnostic.ToDisplayText();
+                AppendLog("启动失败：" + lastFailureDiagnostic.Title, Danger);
+                if (!String.IsNullOrWhiteSpace(lastFailureDiagnostic.Cause))
+                    AppendLog(lastFailureDiagnostic.Cause, TextSecondary);
+                for (int i = 0; i < lastFailureDiagnostic.Actions.Count; i++)
+                    AppendLog((i + 1).ToString() + ". " + lastFailureDiagnostic.Actions[i], Warning);
+                AppLog.Write("launch.ui.failed diag=" + lastFailureDiagnostic.Code + " " + ex);
             }
             finally
             {

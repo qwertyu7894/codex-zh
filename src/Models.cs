@@ -58,6 +58,14 @@ namespace CodexZhLauncher
         /// <summary>语言来源：<c>"SYSTEM"</c>（跟随系统语言）/ <c>"OVERRIDE"</c>（写入 localeOverride）。</summary>
         public string LocaleSource;
 
+        /// <summary>
+        /// 失败时的人话诊断（结论 + 原因 + 该做什么）。成功时为 null。
+        ///
+        /// 界面拿它当主文案：<see cref="Message"/> 是技术摘要，这个是给用户照做的。
+        /// 两者都要有 —— 前者进日志，后者进界面。
+        /// </summary>
+        public Diagnostic Diagnostic;
+
         public bool Complete
         {
             get { return Started && LocaleApplied && MenuApplied; }

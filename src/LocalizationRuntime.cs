@@ -77,8 +77,11 @@ namespace CodexZhLauncher
             {
                 report.LocaleApplied = false;
                 report.MenuApplied = false;
-                report.Message = "补丁未命中：App 版本结构可能已变化，需要更新规则表。详见运行日志。";
-                AppLog.Write("patch.install.criticalmiss");
+                // 关键点没命中 = 这个 Codex 版本还没适配，用户做什么都没用。
+                // 必须说清楚"不是你的问题、也修不了"，否则用户会反复重装。
+                report.Diagnostic = Diagnostics.PatchPointMissed("enable-i18n-default", "webview/assets");
+                report.Message = report.Diagnostic.ToDisplayText();
+                AppLog.Write("patch.install.criticalmiss diag=" + report.Diagnostic.Code);
                 return report;
             }
 
@@ -86,10 +89,13 @@ namespace CodexZhLauncher
             // 注意不能用"本地化副本是否存在"判断 —— 官网版/便携版走原地补丁，不生成副本。
             if (outcome.HadError || outcome.ExitCode != 0)
             {
-                report.Message = "补丁环节报错，详见运行日志。";
-                AppLog.Write("patch.install.error" + (String.IsNullOrEmpty(outcome.Message)
-                    ? ""
-                    : " " + outcome.Message));
+                // outcome.Diagnostic 是 PatchInstaller 分类好的（源损坏/复制失败/权限…），
+                // 直接透传；万一没有（旧路径），从 Message 兜底造一个，保证界面有话说。
+                report.Diagnostic = outcome.Diagnostic ??
+                    Diagnostics.Unknown(outcome.Message, "打补丁");
+                report.Message = report.Diagnostic.ToDisplayText();
+                AppLog.Write("patch.install.error diag=" + report.Diagnostic.Code +
+                    (String.IsNullOrEmpty(outcome.Message) ? "" : " " + outcome.Message));
                 return report;
             }
 

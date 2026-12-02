@@ -127,6 +127,35 @@ namespace CodexZhLauncher
                 : (injected == null ? (skipReason == null ? "未知原因" : skipReason) : injected.Message);
             AppLog.Write("inject.fallback reason=" + reason);
 
+            // ---- Codex 自己坏了就别再往下试 ----
+            // 客户机真实案例（2026-12-02）：注入报"应用程序的并行配置不正确"，
+            // 这是 Windows 的 SxS 装配错误 —— Codex.exe 连启动都启动不了。
+            // 这种情况下磁盘补丁必然也失败（要复制的源就是坏的），继续走
+            // 只会让用户多等几分钟，然后看到"请检查磁盘空间或杀软隔离"这种
+            // 完全错误方向的提示。
+            //
+            // 直接返回诊断，让用户去修 Codex。这不是我们能修的。
+            var brokenExe = Diagnostics.FromException(injectError, "启动 Codex");
+            if (String.Equals(brokenExe.Code, "source-exe-broken", StringComparison.Ordinal))
+            {
+                AppLog.Write("launch.abort diag=" + brokenExe.Code);
+                Report(onProgress, "Codex 本身无法启动，汉化已中止。");
+                Report(onProgress, brokenExe.Cause);
+                for (int i = 0; i < brokenExe.Actions.Count; i++)
+                    Report(onProgress, (i + 1).ToString() + ". " + brokenExe.Actions[i]);
+
+                return new LaunchReport
+                {
+                    Mode = "inject",
+                    Started = false,
+                    LocaleApplied = false,
+                    MenuApplied = false,
+                    Message = brokenExe.ToDisplayText(),
+                    FallbackReason = reason,
+                    Diagnostic = brokenExe
+                };
+            }
+
             // 什么时候可以省掉这次关闭：
             //   · 注入前已经清场成功（preclosed），并且
             //   · 这次注入压根没启动进程（例如系统语言不是中文被直接跳过）。

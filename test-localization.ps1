@@ -23,6 +23,7 @@ $sources = @(
     (Join-Path $repoRoot 'tests\LegacyCopyDiscoveryTests.cs'),
     (Join-Path $repoRoot 'src\Models.cs'),
     (Join-Path $repoRoot 'src\AppLog.cs'),
+    (Join-Path $repoRoot 'src\Diagnostics.cs'),
     (Join-Path $repoRoot 'src\LocalizationPaths.cs'),
     (Join-Path $repoRoot 'src\CopyCleanupGuard.cs'),
     (Join-Path $repoRoot 'src\LegacyCopyDiscovery.cs'),

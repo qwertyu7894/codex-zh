@@ -26,6 +26,53 @@ namespace CodexZhLauncher
         public bool CriticalMiss;
         public bool HadError;
         public bool FastSkip;
+
+        /// <summary>
+        /// 给人看的诊断（结论 + 原因 + 该做什么）。为 null 表示这次没有失败，
+        /// 或者失败来自还没接诊断的旧路径。
+        ///
+        /// 界面优先显示这个；只有它为 null 时才回退到 Message。
+        /// </summary>
+        public Diagnostic Diagnostic;
+    }
+
+    /// <summary>
+    /// 带诊断信息的安装失败。抛出它就等于"我知道问题是什么、也知道该怎么修"，
+    /// 上层不必再从异常文案里猜。
+    ///
+    /// 为什么用异常而不是返回值：失败点散在多层（探测、复制、补丁、启动），
+    /// 逐层返回错误码会把每个签名都改一遍，还容易漏。异常能保证一路冒到
+    /// 唯一的 catch 点，那里统一转成界面文案。
+    /// </summary>
+    internal sealed class SourceInstallException : Exception
+    {
+        public readonly Diagnostic Diagnostic;
+
+        public SourceInstallException(Diagnostic diagnostic)
+            : base(diagnostic == null ? "安装失败" : diagnostic.ToDisplayText())
+        {
+            Diagnostic = diagnostic;
+        }
+
+        public SourceInstallException(Diagnostic diagnostic, Exception inner)
+            : base(diagnostic == null ? "安装失败" : diagnostic.ToDisplayText(), inner)
+        {
+            Diagnostic = diagnostic;
+        }
+    }
+
+    /// <summary>
+    /// 复制出来的副本缺文件。带上是哪个文件，供上层生成准确提示。
+    /// </summary>
+    internal sealed class IncompleteCopyException : IOException
+    {
+        public readonly string MissingFile;
+
+        public IncompleteCopyException(string missingFile, string message)
+            : base(message)
+        {
+            MissingFile = missingFile;
+        }
     }
 
     /// <summary>
@@ -46,9 +93,22 @@ namespace CodexZhLauncher
             {
                 outcome.ExitCode = 1;
                 outcome.HadError = true;
-                outcome.Message = ex.Message;
+
+                // 已经分类过的失败（SourceInstallException）直接用它的诊断；
+                // 没分类的交给 Diagnostics 从异常文案里认。
+                // 两条路都保证 outcome.Diagnostic 非空 —— 界面永远有话可说。
+                var diagnosed = ex as SourceInstallException;
+                outcome.Diagnostic = diagnosed != null
+                    ? diagnosed.Diagnostic
+                    : Diagnostics.FromException(ex, "准备本地化副本");
+                outcome.Message = outcome.Diagnostic.ToDisplayText();
+
                 AppLog.Write("patch.install.exception " + ex.GetType().Name + ": " + ex.Message);
-                Report(request.Progress, "[错误] " + ex.Message);
+                AppLog.Write("patch.install.diagnostic " + outcome.Diagnostic.ToString());
+
+                // 多行输出：结论 + 原因 + 编号步骤。日志区能显示换行，
+                // 用户照着做就行，不用再去猜。
+                Report(request.Progress, "[错误] " + outcome.Message);
                 return outcome;
             }
         }
@@ -379,6 +439,24 @@ namespace CodexZhLauncher
 
             if (!needCopy) return;
 
+            // ---- 复制前先验源 ----
+            // 客户机真实案例（2026-12-02）：Codex 安装目录里的文件被删/被拦，
+            // 复制只跑了 1 秒就"完成"，然后校验报"缺少 snapshot_blob.bin"，
+            // 提示语还把用户引向"检查磁盘空间或杀软隔离"—— 完全错误的方向。
+            //
+            // 源里就缺文件的话，复制一万次也不会成功。所以先查源，
+            // 缺了就直接给出「去修复 Codex」的指引，不浪费用户几分钟去复制。
+            var sourceMissing = FindMissingCopyFile(found.AppDir);
+            if (sourceMissing != null)
+            {
+                var diag = Diagnostics.SourceInstallIncomplete(sourceMissing, found.AppDir);
+                Report(request.Progress, "[错误] " + diag.Title);
+                Report(request.Progress, diag.Cause);
+                AppLog.Write("patch.source.incomplete missing=" + sourceMissing +
+                    " dir=" + found.AppDir + " diag=" + diag.Code);
+                throw new SourceInstallException(diag);
+            }
+
             // 先复制到临时目录，成功后再替换旧副本。
             // 这样即使复制中途失败/被杀软打断，也不会留下一个“半成品 app”被下次误用。
             var tempDir = targetApp + ".copying-" + Guid.NewGuid().ToString("N");
@@ -389,13 +467,23 @@ namespace CodexZhLauncher
                 FileSystemUtils.CopyTree(found.AppDir, tempDir);
                 VerifyCopiedApp(found.AppDir, tempDir);
             }
-            catch
+            catch (Exception ex)
             {
                 try { if (Directory.Exists(tempDir)) FileSystemUtils.DeleteTreeForce(tempDir); }
                 catch { }
-                throw;
+
+                // 复制阶段的异常要翻译成人话再抛。区分两种：
+                //   源完好但复制没拷全 -> 杀软/磁盘写入问题
+                //   复制过程直接报错   -> 权限/空间问题
+                var diag = ex is IncompleteCopyException
+                    ? Diagnostics.CopyIncomplete(((IncompleteCopyException)ex).MissingFile,
+                        Diagnostics.DescribeException(ex))
+                    : Diagnostics.CopyFailed(Diagnostics.DescribeException(ex), targetApp);
+                AppLog.Write("patch.copy.failed diag=" + diag.Code + " " + diag.Detail);
+                throw new SourceInstallException(diag, ex);
             }
             stopwatch.Stop();
+            Report(request.Progress, "[成功] 复制完成，耗时 " + (int)stopwatch.Elapsed.TotalSeconds + " 秒");
 
             // 旧副本先"挪开"而不是"删掉"：
             //   删 → 改名的顺序有个窄窗口：旧副本删了、新副本改名失败，用户一时没有可用副本。
@@ -618,8 +706,8 @@ namespace CodexZhLauncher
         {
             var missing = FindMissingCopyFile(copiedDir);
             if (missing != null)
-                throw new IOException("复制后的副本不完整（缺少 " + missing +
-                    "），已中止；请检查磁盘空间或杀软隔离。");
+                throw new IncompleteCopyException(missing,
+                    "复制后的副本不完整（缺少 " + missing + "）");
 
             foreach (var rel in RequiredCopyFiles)
             {
@@ -627,15 +715,15 @@ namespace CodexZhLauncher
                 if (!File.Exists(sourceFile)) continue;
                 var copiedFile = Path.Combine(copiedDir, rel);
                 if (new FileInfo(copiedFile).Length != new FileInfo(sourceFile).Length)
-                    throw new IOException("复制后的文件大小不一致（" + rel +
-                        "），已中止；请检查磁盘空间。");
+                    throw new IncompleteCopyException(rel,
+                        "复制后的文件大小不一致（" + rel + "）");
             }
 
             var sourceExe = LocalizationPaths.ResolveExecutable(sourceDir);
             var copiedExe = LocalizationPaths.ResolveExecutable(copiedDir);
             if (!File.Exists(sourceExe) || !File.Exists(copiedExe) ||
                 new FileInfo(copiedExe).Length != new FileInfo(sourceExe).Length)
-                throw new IOException("复制后的可执行文件不完整，已中止。");
+                throw new IncompleteCopyException("ChatGPT.exe", "复制后的可执行文件不完整");
 
             try
             {
