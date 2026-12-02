@@ -144,7 +144,6 @@ namespace CodexZhLauncher
         {
             var entries = EnumerateStrict(source, isRoot);
             CreateDirectoryTree(destination);
-
             var buffer = new byte[8 * 1024 * 1024];
             foreach (var entry in entries)
             {
@@ -294,16 +293,19 @@ namespace CodexZhLauncher
         /// <summary>
         /// 严格枚举：读不出来就抛异常，绝不用空列表掩盖问题。
         ///
-        /// <paramref name="allowMissing"/> 只对**复制根目录**为 true ——
-        /// 根目录都不存在说明调用方传错了路径，这本身也该报错，所以实际
-        /// 一律严格。参数留着是为了以后"复制可选子目录"的场景。
+        /// 但要区分两种"读不到"：
+        ///   · 目录自己不存在（2/3）—— 可能是悬空链接/junction 指向已删目标。
+        ///     Codex 包里就有这类（MEIPreload 等），复制时跳过是**正确**的：
+        ///     那本来就不是需要拷贝的实体内容。所以这一类仍然容忍。
+        ///   · 权限不足(5)、路径非法(123)、其他错误 —— 必须报错。
+        ///     这些才是"静默跳过导致少拷几个 GB"的真凶。
         ///
         /// 与宽松版 <see cref="Enumerate"/> 的分工：
-        ///   删除路径用宽松版（目录不存在 = 已经达成目标）
-        ///   复制路径用严格版（目录读不到 = 必须让用户知道）
+        ///   删除路径用宽松版（什么读不到都跳过，反正目标就是清空）
+        ///   复制路径用严格版（除"本来就不存在"外一律报错）
         /// </summary>
         private static System.Collections.Generic.List<Entry> EnumerateStrict(
-            string extendedDirectory, bool allowMissing)
+            string extendedDirectory, bool isRoot)
         {
             var result = new System.Collections.Generic.List<Entry>();
             Win32FindData data;
@@ -311,10 +313,13 @@ namespace CodexZhLauncher
             if (handle == InvalidHandle)
             {
                 int error = Marshal.GetLastWin32Error();
-                if ((error == 2 || error == 3) && allowMissing) return result;
 
-                // 目录不存在(2/3)、拒绝访问(5)、路径无效(123) 都必须说出来。
-                // 尤其是 5 和 123：WindowsApps 的 ACL 限制、超长路径都会命中这里，
+                // 目录不存在：根目录说明调用方传错路径，子目录多半是悬空链接。
+                // 两者都不该让整个复制失败 —— 根目录的情况由调用前的
+                // FindMissingCopyFile 检查兜住，那里会给出准确提示。
+                if (error == 2 || error == 3) return result;
+
+                // 权限(5)、路径非法(123)、句柄不足等：这些才是真问题。
                 // 静默跳过会让用户看到"复制成功"却少了几个 GB。
                 throw new IOException("无法读取目录：" + extendedDirectory +
                     "（" + new Win32Exception(error).Message + "，Win32 " + error + "）");

@@ -135,14 +135,19 @@ namespace CodexZhLauncher
             // 完全错误方向的提示。
             //
             // 直接返回诊断，让用户去修 Codex。这不是我们能修的。
-            var brokenExe = Diagnostics.FromException(injectError, "启动 Codex");
-            if (String.Equals(brokenExe.Code, "source-exe-broken", StringComparison.Ordinal))
+            //
+            // 检查对象是 **reason** 而不是 injectError：失败有两条路 ——
+            //   · 抛异常（injectError 非空，SxS 走这条）
+            //   · 不抛异常但返回未完成的 report（错误在 injected.Message 里）
+            // 只看 injectError 会漏掉第二条，所以统一拿 reason 去认。
+            var brokenExe = Diagnostics.Recognize(reason);
+            if (brokenExe != null &&
+                String.Equals(brokenExe.Code, "source-exe-broken", StringComparison.Ordinal))
             {
                 AppLog.Write("launch.abort diag=" + brokenExe.Code);
-                Report(onProgress, "Codex 本身无法启动，汉化已中止。");
-                Report(onProgress, brokenExe.Cause);
-                for (int i = 0; i < brokenExe.Actions.Count; i++)
-                    Report(onProgress, (i + 1).ToString() + ". " + brokenExe.Actions[i]);
+                // 只打一句摘要。完整步骤由界面按 Diagnostic 逐条渲染 ——
+                // 这里若也打一遍，用户会看到同一段话两次。
+                Report(onProgress, "Codex 本身无法启动，汉化已中止。详见下方说明。");
 
                 return new LaunchReport
                 {

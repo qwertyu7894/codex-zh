@@ -106,9 +106,11 @@ namespace CodexZhLauncher
                 AppLog.Write("patch.install.exception " + ex.GetType().Name + ": " + ex.Message);
                 AppLog.Write("patch.install.diagnostic " + outcome.Diagnostic.ToString());
 
-                // 多行输出：结论 + 原因 + 编号步骤。日志区能显示换行，
-                // 用户照着做就行，不用再去猜。
-                Report(request.Progress, "[错误] " + outcome.Message);
+                // 只打一条单行摘要 —— 完整的分步指引由界面按 Diagnostic 逐条渲染。
+                // 这里若把 ToDisplayText() 整段传下去，多行文本会挤进同一个 Run，
+                // WPF 不渲染换行，五步会连成一坨。
+                Report(request.Progress, "[错误] " + outcome.Diagnostic.Title +
+                    "（" + outcome.Diagnostic.Code + "），详见下方说明。");
                 return outcome;
             }
         }
@@ -140,9 +142,9 @@ namespace CodexZhLauncher
             if (found == null && String.IsNullOrWhiteSpace(request.TargetDir) && !existingCopyComplete)
             {
                 outcome.ExitCode = 1;
-                outcome.Message = "未检测到 Codex，且本地化副本不完整。请先安装 Codex，或删除 " +
-                    localizedAppDir + " 后重试。";
-                Report(request.Progress, "[错误] " + outcome.Message);
+                outcome.Diagnostic = Diagnostics.NoCodexFound(localizedAppDir);
+                outcome.Message = outcome.Diagnostic.ToDisplayText();
+                Report(request.Progress, "[错误] " + outcome.Diagnostic.Title);
                 return outcome;
             }
 
@@ -207,8 +209,10 @@ namespace CodexZhLauncher
             if (!File.Exists(asarPath))
             {
                 outcome.ExitCode = 1;
-                outcome.Message = "目标 asar 不存在：" + asarPath;
-                Report(request.Progress, "[错误] " + outcome.Message);
+                outcome.Diagnostic = Diagnostics.AsarUnreadable(
+                    "目标 asar 不存在：" + asarPath);
+                outcome.Message = outcome.Diagnostic.ToDisplayText();
+                Report(request.Progress, "[错误] " + outcome.Diagnostic.Title);
                 return outcome;
             }
 
@@ -226,8 +230,10 @@ namespace CodexZhLauncher
                     catch (Exception ex)
                     {
                         outcome.ExitCode = 1;
-                        outcome.Message = "备份失败，为安全起见中止：" + ex.Message;
-                        Report(request.Progress, "[错误] " + outcome.Message);
+                        outcome.Diagnostic = Diagnostics.CopyFailed(
+                            "备份失败：" + ex.Message, targetApp);
+                        outcome.Message = outcome.Diagnostic.ToDisplayText();
+                        Report(request.Progress, "[错误] 备份失败：" + ex.Message);
                         return outcome;
                     }
                 }
@@ -297,9 +303,10 @@ namespace CodexZhLauncher
             else
             {
                 outcome.HadError = true;
-                outcome.Message = "未找到 " + Path.GetFileName(LocalizationPaths.ResolveExecutable(targetApp)) +
-                    " 里的嵌入式 asar 完整性记录；为避免 App 启动崩溃，已中止。请更新工具。";
-                Report(request.Progress, "[错误] " + outcome.Message);
+                outcome.Diagnostic = Diagnostics.EmbeddedIntegrityMissing(
+                    Path.GetFileName(LocalizationPaths.ResolveExecutable(targetApp)));
+                outcome.Message = outcome.Diagnostic.ToDisplayText();
+                Report(request.Progress, "[错误] " + outcome.Diagnostic.Title);
             }
 
             Report(request.Progress, String.Empty);

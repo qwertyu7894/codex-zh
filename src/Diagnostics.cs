@@ -249,6 +249,41 @@ namespace CodexZhLauncher
                 .WithDetail("剩余进程数: " + remaining);
         }
 
+        // ---------------------------------------------------------------- 找不到 Codex
+
+        /// <summary>既没检测到安装、副本又不完整 —— 机器上根本没有可用的 Codex。</summary>
+        public static Diagnostic NoCodexFound(string localizedAppDir)
+        {
+            return new Diagnostic(
+                "no-codex",
+                "没有找到可用的 Codex",
+                "系统里没检测到 Codex 安装，本地化副本也不完整。" +
+                "需要先装好 Codex 才能汉化。")
+                .WithAction("从 Microsoft Store 搜索「Codex」安装。")
+                .WithAction("装好后先直接打开一次，确认能正常使用。")
+                .WithAction("回到工具点重试。")
+                .WithAction("如果之前装过，可能是残留的半成品副本挡路，可以删掉这个目录再试：")
+                .WithAction(localizedAppDir ?? DefaultCopyDir())
+                .WithDetail("副本目录: " + localizedAppDir);
+        }
+
+        /// <summary>
+        /// exe 里找不到 asar 完整性记录 —— 打补丁会让 App 启动崩溃，所以必须中止。
+        /// 这种情况说明 Codex 的打包方式变了，需要更新工具。
+        /// </summary>
+        public static Diagnostic EmbeddedIntegrityMissing(string exeName)
+        {
+            return new Diagnostic(
+                "integrity-missing",
+                "这个 Codex 版本暂时无法打补丁",
+                "Codex 的可执行文件里找不到完整性校验记录。强行打补丁会导致 App 启动崩溃，" +
+                "所以工具主动中止了。这通常意味着 Codex 改了打包方式，需要工具更新适配。")
+                .WithAction("把下方「详情」里的内容发给开发者。")
+                .WithAction("暂时可以先用英文版；等工具更新后再试。")
+                .WithDetail("可执行文件: " + exeName)
+                .NotUserFixable();
+        }
+
         // ---------------------------------------------------------------- 兜底
 
         /// <summary>认不出来的错误。至少把原文给出去，别吞掉。</summary>
@@ -266,36 +301,52 @@ namespace CodexZhLauncher
         // ---------------------------------------------------------------- 识别
 
         /// <summary>
-        /// 从一段异常信息里认出是哪类问题。
+        /// 只从一段**文案**里认问题，不需要异常对象。
         ///
-        /// 只在 <see cref="PatchInstaller"/> 抛出**未分类**异常时用；
-        /// 已经知道具体原因的路径应该直接构造对应诊断，不要绕到这里。
+        /// 用途：失败信息可能在 Exception.Message 里，也可能在
+        /// LaunchReport.Message 里（不抛异常的失败路径）。两条路都要能认，
+        /// 所以把"从文案认"单独拆出来，FromException 内部也调它。
+        ///
+        /// 返回 null 表示认不出 —— 调用方自己决定兜底文案，不要强行归类。
+        /// </summary>
+        public static Diagnostic Recognize(string message)
+        {
+            if (String.IsNullOrWhiteSpace(message)) return null;
+            var msg = message;
+
+            // SxS / 并行配置：Codex 自己坏了
+            if (msg.IndexOf("并行配置", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("side-by-side", StringComparison.OrdinalIgnoreCase) >= 0)
+                return SourceExeBroken(msg);
+
+            // 副本不完整
+            if (msg.IndexOf("副本不完整", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(msg, @"缺少\s*([^\s，,）)]+)");
+                return CopyIncomplete(m.Success ? m.Groups[1].Value : "关键文件", msg);
+            }
+
+            // 复制失败
+            if (msg.IndexOf("复制", StringComparison.OrdinalIgnoreCase) >= 0)
+                return CopyFailed(msg, DefaultCopyDir());
+
+            // asar
+            if (msg.IndexOf("asar", StringComparison.OrdinalIgnoreCase) >= 0)
+                return AsarUnreadable(msg);
+
+            return null;
+        }
+
+        /// <summary>
+        /// 从异常里认出是哪类问题；认不出就给兜底（保证永远有话可说）。
         /// </summary>
         public static Diagnostic FromException(Exception ex, string stage)
         {
             var raw = DescribeException(ex);
             var msg = ex == null ? "" : (ex.Message ?? "");
 
-            // SxS / 并行配置：Codex 自己坏了
-            if (msg.IndexOf("并行配置", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                msg.IndexOf("side-by-side", StringComparison.OrdinalIgnoreCase) >= 0)
-                return SourceExeBroken(raw);
-
-            // 副本不完整
-            var m = System.Text.RegularExpressions.Regex.Match(
-                msg, @"缺少\s*([^\s，,）)]+)");
-            if (msg.IndexOf("副本不完整", StringComparison.OrdinalIgnoreCase) >= 0)
-                return CopyIncomplete(m.Success ? m.Groups[1].Value : "关键文件", raw);
-
-            // 复制失败
-            if (msg.IndexOf("复制", StringComparison.OrdinalIgnoreCase) >= 0)
-                return CopyFailed(raw, DefaultCopyDir());
-
-            // asar
-            if (msg.IndexOf("asar", StringComparison.OrdinalIgnoreCase) >= 0)
-                return AsarUnreadable(raw);
-
-            return Unknown(raw, stage);
+            var recognized = Recognize(msg);
+            return recognized ?? Unknown(raw, stage);
         }
 
         /// <summary>
