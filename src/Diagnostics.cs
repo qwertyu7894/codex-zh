@@ -235,6 +235,28 @@ namespace CodexZhLauncher
                 .WithDetail(rawMessage);
         }
 
+        // ---------------------------------------------------------------- 文件被占用
+
+        /// <summary>
+        /// 目标文件/目录被别的进程占着，改名或删除失败。
+        ///
+        /// 客户机上最常见：Codex 还没完全退出（后台进程残留）、杀软正在扫描、
+        /// 资源管理器开着那个目录。原文是 Win32 的共享冲突（32）或锁定冲突（33）。
+        /// </summary>
+        public static Diagnostic TargetLocked(string rawMessage)
+        {
+            return new Diagnostic(
+                "target-locked",
+                "有文件正被占用，请先关掉相关程序",
+                "本地化副本目录正被别的程序占用，工具无法替换它。" +
+                "最常见的原因是 Codex 还有后台进程没退干净，或安全软件正在扫描该目录。")
+                .WithAction("打开任务管理器（Ctrl+Shift+Esc），在「详细信息」里找到所有 ChatGPT.exe / Codex.exe，全部结束任务。")
+                .WithAction("如果开着资源管理器窗口停留在副本目录，把它关掉。")
+                .WithAction("等 10 秒让安全软件扫描完，再点重试。")
+                .WithAction("反复失败就重启电脑后直接运行本工具。")
+                .WithDetail(rawMessage);
+        }
+
         // ---------------------------------------------------------------- 进程关不掉
 
         public static Diagnostic ShutdownFailed(int remaining)
@@ -318,6 +340,14 @@ namespace CodexZhLauncher
             if (msg.IndexOf("并行配置", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 msg.IndexOf("side-by-side", StringComparison.OrdinalIgnoreCase) >= 0)
                 return SourceExeBroken(msg);
+
+            // 文件/目录被占用：共享冲突(32)、锁定冲突(33)、另一个进程正在使用
+            if (msg.IndexOf("另一个进程正在使用", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("正由另一进程使用", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("being used by another process", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("共享冲突", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("无法移走旧副本", StringComparison.OrdinalIgnoreCase) >= 0)
+                return TargetLocked(msg);
 
             // 副本不完整
             if (msg.IndexOf("副本不完整", StringComparison.OrdinalIgnoreCase) >= 0)
