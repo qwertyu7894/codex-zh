@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -199,33 +199,36 @@ namespace CodexZhLauncher
                 found != null)
             {
                 Report(request.Progress, "[信息] （DryRun 下副本尚未复制，补丁环节改为对源 asar 做只读检测）");
-                var sourceAsar = Path.Combine(found.AppDir, "resources", "app.asar");
-                AsarPatchPass.Run(sourceAsar, false, request.Progress);
+                AsarPatchPass.Run(ResolveArchives(found.AppDir), LocalizationRules.All, false, request.Progress);
                 outcome.ExitCode = 0;
                 return outcome;
             }
 
-            var asarPath = Path.Combine(targetApp, "resources", "app.asar");
-            if (!File.Exists(asarPath))
+            // 26.1123 起补丁点分布在多个 asar 里（webview.asar + app.asar）。
+            // 至少要有一个存在，否则什么也做不了。
+            var archives = ResolveArchives(targetApp);
+            if (archives.Count == 0)
             {
                 outcome.ExitCode = 1;
                 outcome.Diagnostic = Diagnostics.AsarUnreadable(
-                    "目标 asar 不存在：" + asarPath);
+                    "目标目录下找不到任何 asar：" + Path.Combine(targetApp, "resources"));
                 outcome.Message = outcome.Diagnostic.ToDisplayText();
                 Report(request.Progress, "[错误] " + outcome.Diagnostic.Title);
                 return outcome;
             }
 
-            // direct 模式改的是用户原本的 app.asar，没有副本可退，必须先备份。
+            // direct 模式改的是用户原本的 asar，没有副本可退，必须先备份。
             if (String.Equals(mode, "direct", StringComparison.OrdinalIgnoreCase) && request.Apply)
             {
-                var backup = asarPath + ".bak";
-                if (!File.Exists(backup))
+                foreach (var archiveName in archives.Keys)
                 {
+                    var archivePath = archives[archiveName];
+                    var backup = archivePath + ".bak";
+                    if (File.Exists(backup)) continue;
                     Report(request.Progress, "[信息] 为原安装目录留一份备份：" + backup);
                     try
                     {
-                        File.Copy(asarPath, backup, true);
+                        File.Copy(archivePath, backup, true);
                     }
                     catch (Exception ex)
                     {
@@ -269,7 +272,7 @@ namespace CodexZhLauncher
 
             if (!fastSkip)
             {
-                patch = AsarPatchPass.Run(asarPath, request.Apply, request.Progress);
+                patch = AsarPatchPass.Run(archives, LocalizationRules.All, request.Apply, request.Progress);
                 outcome.CriticalMiss = patch.CriticalMiss > 0;
                 outcome.HadError = patch.Errors > 0;
                 if (outcome.CriticalMiss)
@@ -282,31 +285,36 @@ namespace CodexZhLauncher
             Report(request.Progress, String.Empty);
             Report(request.Progress, "[信息] --- 嵌入式完整性哈希 ---");
 
-            // 即使走了快路径也要做这一步：开销只有读 5.8 MB 头部 + 扫几 MB exe，
+            // 即使走了快路径也要做这一步：开销只有读头部 + 扫几 MB exe，
             // 但能保证“state 说没变、exe 里的记录却是旧值”这种情况不会漏掉。
             // 记录找不到时不能继续 —— 否则 App 启动会 FATAL，而工具还报成功。
-            var embedded = EmbeddedAsarIntegrity.Update(targetApp, asarPath, request.Apply);
-            if (String.Equals(embedded.Status, "updated", StringComparison.OrdinalIgnoreCase))
+            // 26.1123 起 ChatGPT.exe 里有两条记录（app.asar / webview.asar），各验各的。
+            foreach (var archiveName in archives.Keys)
             {
-                Report(request.Progress, "[成功] 已同步 " + Path.GetFileName(embedded.File));
-                Report(request.Progress, "[信息]   " + embedded.Old);
-                Report(request.Progress, "[信息]   -> " + embedded.New);
-            }
-            else if (String.Equals(embedded.Status, "already-ok", StringComparison.OrdinalIgnoreCase))
-            {
-                Report(request.Progress, "[信息] 已是最新 " + Path.GetFileName(embedded.File));
-            }
-            else if (String.Equals(embedded.Status, "needs-update", StringComparison.OrdinalIgnoreCase))
-            {
-                Report(request.Progress, "[警告] 待更新 " + Path.GetFileName(embedded.File) + "（DryRun 未写入）");
-            }
-            else
-            {
-                outcome.HadError = true;
-                outcome.Diagnostic = Diagnostics.EmbeddedIntegrityMissing(
-                    Path.GetFileName(LocalizationPaths.ResolveExecutable(targetApp)));
-                outcome.Message = outcome.Diagnostic.ToDisplayText();
-                Report(request.Progress, "[错误] " + outcome.Diagnostic.Title);
+                var embedded = EmbeddedAsarIntegrity.Update(targetApp, archives[archiveName], request.Apply);
+                if (String.Equals(embedded.Status, "updated", StringComparison.OrdinalIgnoreCase))
+                {
+                    Report(request.Progress, "[成功] 已同步 " + archiveName + " → " + Path.GetFileName(embedded.File));
+                    Report(request.Progress, "[信息]   " + embedded.Old);
+                    Report(request.Progress, "[信息]   -> " + embedded.New);
+                }
+                else if (String.Equals(embedded.Status, "already-ok", StringComparison.OrdinalIgnoreCase))
+                {
+                    Report(request.Progress, "[信息] 已是最新 " + archiveName);
+                }
+                else if (String.Equals(embedded.Status, "needs-update", StringComparison.OrdinalIgnoreCase))
+                {
+                    Report(request.Progress, "[警告] 待更新 " + archiveName + "（DryRun 未写入）");
+                }
+                else
+                {
+                    outcome.HadError = true;
+                    outcome.Diagnostic = Diagnostics.EmbeddedIntegrityMissing(
+                        Path.GetFileName(LocalizationPaths.ResolveExecutable(targetApp)));
+                    outcome.Message = outcome.Diagnostic.ToDisplayText();
+                    Report(request.Progress, "[错误] " + outcome.Diagnostic.Title + "：" + archiveName);
+                    break;
+                }
             }
 
             Report(request.Progress, String.Empty);
@@ -337,8 +345,24 @@ namespace CodexZhLauncher
                     }
                 }
 
-                var asarInfo = new FileInfo(asarPath);
                 var exeInfo = new FileInfo(LocalizationPaths.ResolveExecutable(targetApp));
+
+                // 多 asar：把每个包的长度/时间戳都记下来，IsStillValid 逐个验。
+                // 旧的单值字段继续填 app.asar 的值，老工具读到这个 state 也能用。
+                var asarSizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                var asarTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                long appAsarSize = 0, appAsarTicks = 0;
+                foreach (var pair in archives)
+                {
+                    var info = new FileInfo(pair.Value);
+                    asarSizes[pair.Key] = info.Length;
+                    asarTicks[pair.Key] = info.LastWriteTimeUtc.Ticks;
+                    if (String.Equals(pair.Key, LocalizationPaths.AppAsarName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        appAsarSize = info.Length;
+                        appAsarTicks = info.LastWriteTimeUtc.Ticks;
+                    }
+                }
 
                 var state = new LocalizationState
                 {
@@ -355,11 +379,15 @@ namespace CodexZhLauncher
                         RulesSignature = ruleSignature,
                         CriticalMiss = patch.CriticalMiss,
                         DataOffset = patch.DataOffset,
-                        AsarSize = asarInfo.Length,
-                        AsarTicks = asarInfo.LastWriteTimeUtc.Ticks,
+                        AsarSize = appAsarSize,
+                        AsarTicks = appAsarTicks,
                         ExeSize = exeInfo.Length,
                         ExeTicks = exeInfo.LastWriteTimeUtc.Ticks,
-                        Entries = entries
+                        Entries = entries,
+                        // RunOne 会把每个扫过的 asar 的数据区起点记进 DataOffsets。
+                        DataOffsets = patch.DataOffsets,
+                        AsarSizes = asarSizes,
+                        AsarTicksByArchive = asarTicks
                     }
                 };
                 PatchState.Save(statePath, state);
@@ -371,8 +399,25 @@ namespace CodexZhLauncher
             return outcome;
         }
 
+        /// <summary>
+        /// 目标目录下实际存在的、规则表会用到的 asar，键是文件名。
+        /// 只返回存在的文件：旧版没有 webview.asar 是正常的，不该因此报错。
+        /// </summary>
+        private static Dictionary<string, string> ResolveArchives(string appDir)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (String.IsNullOrEmpty(appDir)) return result;
+            foreach (var name in LocalizationRules.Archives())
+            {
+                var path = Path.Combine(appDir, "resources", name);
+                if (File.Exists(path)) result[name] = path;
+            }
+            return result;
+        }
+
         // 启动本地化副本所需的 Chromium / Electron 关键文件。
         // 缺任何一个都说明副本不完整（复制中断、杀软隔离、用户误删），必须重拷。
+        // webview.asar 单独处理：只有源目录有它时才要求副本也有（26.1123 起才有）。
         private static readonly string[] RequiredCopyFiles =
         {
             "chrome_elf.dll",
@@ -726,19 +771,49 @@ namespace CodexZhLauncher
                         "复制后的文件大小不一致（" + rel + "）");
             }
 
+            // webview.asar 是 26.1123 起才有的大包（370+ MB），复制最容易出问题；
+            // 源目录有它就一并校验长度和头部可解析性。
+            var webviewRel = Path.Combine("resources", LocalizationPaths.WebviewAsarName);
+            if (IsNonEmptyFile(Path.Combine(sourceDir, webviewRel)))
+            {
+                if (!IsNonEmptyFile(Path.Combine(copiedDir, webviewRel)))
+                    throw new IncompleteCopyException(webviewRel,
+                        "复制后的副本不完整（缺少 " + webviewRel + "）");
+                if (new FileInfo(Path.Combine(copiedDir, webviewRel)).Length !=
+                    new FileInfo(Path.Combine(sourceDir, webviewRel)).Length)
+                    throw new IncompleteCopyException(webviewRel,
+                        "复制后的文件大小不一致（" + webviewRel + "）");
+            }
+
             var sourceExe = LocalizationPaths.ResolveExecutable(sourceDir);
             var copiedExe = LocalizationPaths.ResolveExecutable(copiedDir);
             if (!File.Exists(sourceExe) || !File.Exists(copiedExe) ||
                 new FileInfo(copiedExe).Length != new FileInfo(sourceExe).Length)
                 throw new IncompleteCopyException("ChatGPT.exe", "复制后的可执行文件不完整");
 
-            try
+            // 每个 asar 都要能解析：补丁点分布在这些包里，坏了就什么都做不了。
+            foreach (var rel in RequiredCopyFiles)
             {
-                AsarArchive.ReadHeader(Path.Combine(copiedDir, "resources", "app.asar"));
+                if (!rel.EndsWith(".asar", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    AsarArchive.ReadHeader(Path.Combine(copiedDir, rel));
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException("复制后的 " + Path.GetFileName(rel) + " 无法解析：" + ex.Message, ex);
+                }
             }
-            catch (Exception ex)
+            if (IsNonEmptyFile(Path.Combine(copiedDir, webviewRel)))
             {
-                throw new IOException("复制后的 app.asar 无法解析：" + ex.Message, ex);
+                try
+                {
+                    AsarArchive.ReadHeader(Path.Combine(copiedDir, webviewRel));
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException("复制后的 webview.asar 无法解析：" + ex.Message, ex);
+                }
             }
         }
 
@@ -775,6 +850,7 @@ namespace CodexZhLauncher
             var arguments = String.IsNullOrEmpty(lang) ? String.Empty : "--lang=" + lang;
             Report(progress, "[信息] 启动：" + exe + " " + arguments);
 
+            var baseline = CountCodexProcesses();
             var startInfo = new ProcessStartInfo
             {
                 FileName = exe,
@@ -786,14 +862,31 @@ namespace CodexZhLauncher
 
             // 与注入路线一致的早退探针：副本被单实例锁顶掉时会立即退出，
             // 不能“Process.Start 一返回就报成功”。
+            //
+            // 26.1123 起 ChatGPT.exe 是薄壳启动器：拉起主进程后自己就退
+            // （实测 0.6 秒内），所以不能只盯启动器 PID。启动器退了之后
+            // 再给子进程一点时间登记，进程数比启动前多就算成功。
             if (process != null)
             {
                 try
                 {
                     if (process.WaitForExit(1500))
                     {
-                        Report(progress, "[警告] Codex 启动后立即退出；可能被已有的 Codex 实例占用（单实例锁）。");
-                        return 1;
+                        // 启动器退了：薄壳启动器把主进程拉起后自己退是正常的，
+                        // 被单实例锁顶掉则是异常。两者的区别在于"有没有带窗口的进程"。
+                        // 窗口可能要 1~2 秒才出现，所以多观察几轮。
+                        bool alive = false;
+                        for (int i = 0; i < 10 && !alive; i++)
+                        {
+                            System.Threading.Thread.Sleep(200);
+                            alive = HasWindowedCodexProcess() || CountCodexProcesses() > baseline;
+                        }
+                        if (!alive)
+                        {
+                            Report(progress, "[警告] Codex 启动后立即退出；可能被已有的 Codex 实例占用（单实例锁）。");
+                            return 1;
+                        }
+                        Report(progress, "[信息] 启动器已把主进程拉起。");
                     }
                 }
                 catch { }
@@ -801,6 +894,45 @@ namespace CodexZhLauncher
 
             Report(progress, "[成功] 已启动。");
             return 0;
+        }
+
+        /// <summary>有没有带主窗口的 Codex/ChatGPT 进程（= 界面已经起来了）。</summary>
+        private static bool HasWindowedCodexProcess()
+        {
+            foreach (var name in new[] { "Codex", "ChatGPT" })
+            {
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName(name))
+                    {
+                        try
+                        {
+                            if (p.MainWindowHandle != IntPtr.Zero) return true;
+                        }
+                        finally { p.Dispose(); }
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        /// <summary>数一下当前 Codex/ChatGPT 进程总数，用于判断“启动后是否多了进程”。</summary>
+        private static int CountCodexProcesses()
+        {
+            var seen = new HashSet<int>();
+            foreach (var name in new[] { "Codex", "ChatGPT" })
+            {
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName(name))
+                    {
+                        try { seen.Add(p.Id); } finally { p.Dispose(); }
+                    }
+                }
+                catch { }
+            }
+            return seen.Count;
         }
 
         private static string DefaultRootDir()

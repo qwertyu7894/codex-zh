@@ -1,9 +1,28 @@
-# 更新记录
+﻿# 更新记录
 
 本文件记录**本分支**（自研改版）的变更。上游的更新记录见 [`CHANGELOG.upstream.md`](CHANGELOG.upstream.md)。
 
 **版本号唯一来源**：`src/AppInfo.cs` 里的 `AppInfo.Version`。
 发布包名由 `scripts/package.py` 自动带上该版本号。
+
+---
+
+## v1.4.8
+
+### 适配 Codex 26.1123 新版
+
+Codex 26.1123 把前端代码从 `app.asar` 拆到了新的 `webview.asar`（374 MB），
+老版本工具只扫 `app.asar`，所以打补丁时一个命中点都找不到，汉化失败。
+
+- 补丁规则按 asar 归属拆分：新版的开关在 `webview.asar`，老版本仍在
+  `app.asar`，工具会两边都扫，新旧 Codex 都能汉化。
+- 内嵌完整性校验同步覆盖 `webview.asar`：补丁后 Codex 启动时的
+  asar 哈希校验照常通过。
+- 补丁状态文件按 asar 分别记录偏移、大小、时间戳，多 asar 环境下
+  "副本有没有被改过"的复查依然准确。
+- 新版 `ChatGPT.exe` 变成薄壳启动器：它拉起主进程后自己就退出，
+  老版本工具会把每次成功启动都误报成"启动后立即退出"或"被旧实例
+  挡住"。现在改为检查是否出现了带窗口的 Codex 进程，启动判定准确。
 
 ---
 

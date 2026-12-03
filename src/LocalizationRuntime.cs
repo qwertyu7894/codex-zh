@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -79,7 +79,8 @@ namespace CodexZhLauncher
                 report.MenuApplied = false;
                 // 关键点没命中 = 这个 Codex 版本还没适配，用户做什么都没用。
                 // 必须说清楚"不是你的问题、也修不了"，否则用户会反复重装。
-                report.Diagnostic = Diagnostics.PatchPointMissed("enable-i18n-default", "webview/assets");
+                report.Diagnostic = Diagnostics.PatchPointMissed("enable-i18n-default",
+                    LocalizationPaths.WebviewAsarName + ":webview/assets");
                 report.Message = report.Diagnostic.ToDisplayText();
                 AppLog.Write("patch.install.criticalmiss diag=" + report.Diagnostic.Code);
                 return report;

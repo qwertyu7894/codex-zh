@@ -13,6 +13,7 @@ namespace CodexZhLauncher
     internal sealed class CodexPatchRule
     {
         public string Id;
+        public string Archive;
         public string Scope;
         public string Ext;
         public string From;
@@ -21,6 +22,12 @@ namespace CodexZhLauncher
         public bool Critical;
         public string AlreadyPatchedContext;
         public string Desc;
+
+        /// <summary>这条规则落在哪个 asar 里；没填就是 app.asar（旧规则表的习惯）。</summary>
+        public string ArchiveOrDefault
+        {
+            get { return String.IsNullOrEmpty(Archive) ? LocalizationPaths.AppAsarName : Archive; }
+        }
 
         /// <summary>
         /// 同一语义在别的打包产物里的其他写法。
@@ -69,15 +76,15 @@ namespace CodexZhLauncher
         }
     }
 
-    /// <summary>
-    /// 跨版本补丁规则表。与 localize/Rules.ps1 保持逐字段一致。
-    ///
-    /// 设计原则：
-    ///   1. 不锚压缩后的变量名，只锚语义串 `enable_i18n`,!1；
-    ///   2. 只允许等长替换；
-    ///   3. 命中数必须报告，不等于 Expect 只警告，不改变成败。
-    /// </summary>
-    internal static class LocalizationRules
+        /// <summary>
+        /// 跨版本补丁规则表。与 localize/Rules.ps1 保持逐字段一致。
+        ///
+        /// 设计原则：
+        ///   1. 不锚压缩后的变量名，只锚语义串 `enable_i18n`,!1；
+        ///   2. 只允许等长替换；
+        ///   3. 命中数必须报告，不等于 Expect 只警告，不改变成败。
+        /// </summary>
+        internal static class LocalizationRules
     {
         private const string From = "`enable_i18n`,!1";
         private const string To = "`enable_i18n`,!0";
@@ -95,9 +102,12 @@ namespace CodexZhLauncher
 
         private static readonly CodexPatchRule[] rules =
         {
+            // 26.1123 起：渲染层从 app.asar 拆到了独立的 webview.asar。
+            // 挑串/上下文串原样可用，只是搬家了 —— 这里把同一条规则按 asar 并列。
             new CodexPatchRule
             {
                 Id = "enable-i18n-default",
+                Archive = LocalizationPaths.WebviewAsarName,
                 Scope = "webview/assets",
                 Ext = ".js",
                 From = From,
@@ -111,7 +121,23 @@ namespace CodexZhLauncher
             },
             new CodexPatchRule
             {
+                Id = "enable-i18n-default-app",
+                Archive = LocalizationPaths.AppAsarName,
+                Scope = "webview/assets",
+                Ext = ".js",
+                From = From,
+                To = To,
+                Expect = 1,
+                Critical = false,
+                AlreadyPatchedContext = PatchedContext,
+                ContextAlternatives = new[] { "\"locale_source\"" },
+                Alternatives = QuotedVariants,
+                Desc = "界面多语言总开关（26.1123 之前的打包布局，渲染层在 app.asar）"
+            },
+            new CodexPatchRule
+            {
                 Id = "enable-i18n-default-legacy",
+                Archive = LocalizationPaths.AppAsarName,
                 Scope = ".vite/build",
                 Ext = ".js",
                 From = From,
@@ -129,6 +155,18 @@ namespace CodexZhLauncher
             get { return rules; }
         }
 
+        /// <summary>所有规则涉及到的 asar 文件名（去重，保持声明顺序）。</summary>
+        public static IList<string> Archives()
+        {
+            var list = new List<string>();
+            foreach (var rule in rules)
+            {
+                var name = rule.ArchiveOrDefault;
+                if (!list.Contains(name)) list.Add(name);
+            }
+            return list;
+        }
+
         /// <summary>
         /// 规则表指纹：改任何一条规则的挑串/替换串/预期命中数，签名就变。
         /// 只用语义字段，不含 Desc。
@@ -138,7 +176,8 @@ namespace CodexZhLauncher
             var parts = new List<string>();
             foreach (var rule in rules)
             {
-                var text = rule.Id + ":" + rule.From + ">" + rule.To + ":" +
+                var text = rule.Id + "@" + rule.ArchiveOrDefault + ":" +
+                    rule.From + ">" + rule.To + ":" +
                     rule.Expect.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 // 备选写法也算规则的一部分：改它同样要让快路径失效。
                 foreach (var needle in rule.Needles())

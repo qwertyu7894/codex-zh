@@ -13,12 +13,56 @@ namespace CodexZhLauncher
         public string InstallPath;
         public string RulesSignature;
         public int CriticalMiss;
+        /// <summary>旧字段：app.asar 的数据区起点。新代码请用 <see cref="DataOffsets"/>。</summary>
         public long DataOffset;
+        /// <summary>旧字段：app.asar 的长度/时间戳。新代码请用 <see cref="AsarSizes"/>/<see cref="AsarTicks"/>。</summary>
         public long AsarSize;
+        /// <inheritdoc cref="AsarSize"/>
         public long AsarTicks;
         public long ExeSize;
         public long ExeTicks;
         public List<PatchEntryRecord> Entries = new List<PatchEntryRecord>();
+
+        /// <summary>26.1123 起：每个被扫过的 asar 的数据区起点，键是文件名。</summary>
+        public Dictionary<string, long> DataOffsets = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>每个被扫过的 asar 的长度，键是文件名。</summary>
+        public Dictionary<string, long> AsarSizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>每个被扫过的 asar 的最后写入时间（UTC ticks），键是文件名。</summary>
+        public Dictionary<string, long> AsarTicksByArchive = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// 取某条记录所在 asar 的数据区起点。
+        /// 旧 state 没有多 asar 字段时，所有记录都当它在 app.asar 里。
+        /// </summary>
+        public long DataOffsetFor(string archiveName)
+        {
+            long value;
+            if (DataOffsets != null && DataOffsets.TryGetValue(archiveName, out value)) return value;
+            return DataOffset;
+        }
+
+        /// <summary>取某个 asar 的长度；旧 state 只记了 app.asar 一个值。</summary>
+        public long AsarSizeFor(string archiveName)
+        {
+            long value;
+            if (AsarSizes != null && AsarSizes.TryGetValue(archiveName, out value)) return value;
+            if (IsAppAsar(archiveName)) return AsarSize;
+            return 0;
+        }
+
+        /// <summary>取某个 asar 的时间戳；旧 state 只记了 app.asar 一个值。</summary>
+        public long AsarTicksFor(string archiveName)
+        {
+            long value;
+            if (AsarTicksByArchive != null && AsarTicksByArchive.TryGetValue(archiveName, out value)) return value;
+            if (IsAppAsar(archiveName)) return AsarTicks;
+            return 0;
+        }
+
+        private static bool IsAppAsar(string archiveName)
+        {
+            return String.Equals(archiveName, LocalizationPaths.AppAsarName, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     internal sealed class LocalizationState
@@ -83,6 +127,12 @@ namespace CodexZhLauncher
             patch.ExeSize = GetInt64(patchRaw, "exeSize");
             patch.ExeTicks = GetInt64(patchRaw, "exeTicks");
 
+            // 26.1123 起 state 多了按 asar 分组的三个表；旧 state 没有这些键，
+            // 上面的单值字段仍然有效，DataOffsetFor 等方法会自动回退。
+            ReadLongMap(patchRaw, "dataOffsets", patch.DataOffsets);
+            ReadLongMap(patchRaw, "asarSizes", patch.AsarSizes);
+            ReadLongMap(patchRaw, "asarTicksByArchive", patch.AsarTicksByArchive);
+
             object entriesValue;
             if (TryGetValueIgnoreCase(patchRaw, "entries", out entriesValue) && entriesValue != null)
             {
@@ -110,15 +160,41 @@ namespace CodexZhLauncher
         private static PatchEntryRecord ParseEntry(Dictionary<string, object> raw)
         {
             if (raw == null) return null;
-            return new PatchEntryRecord
+            var record = new PatchEntryRecord
             {
                 Id = GetString(raw, "id"),
+                Archive = GetString(raw, "archive"),
                 Path = GetString(raw, "path"),
                 Offset = GetInt64(raw, "offset"),
                 Size = GetInt64(raw, "size"),
                 Needle = GetString(raw, "needle"),
                 Context = GetString(raw, "context")
             };
+            // 旧 state 没有 archive 字段：那时只有 app.asar 一个包，记录必然在里面。
+            if (String.IsNullOrEmpty(record.Archive))
+                record.Archive = LocalizationPaths.AppAsarName;
+            return record;
+        }
+
+        private static void ReadLongMap(Dictionary<string, object> raw, string key,
+            Dictionary<string, long> target)
+        {
+            object value;
+            if (!TryGetValueIgnoreCase(raw, key, out value) || value == null) return;
+            var dict = value as Dictionary<string, object>;
+            if (dict == null) return;
+            foreach (var pair in dict)
+            {
+                if (String.IsNullOrEmpty(pair.Key) || pair.Value == null) continue;
+                try
+                {
+                    target[pair.Key] = Convert.ToInt64(pair.Value, CultureInfo.InvariantCulture);
+                }
+                catch
+                {
+                    // 坏值跳过，等同于“这个 asar 没记录”，IsStillValid 会判 false。
+                }
+            }
         }
 
         public static void Save(string path, LocalizationState state)
@@ -137,11 +213,18 @@ namespace CodexZhLauncher
             patch["exeSize"] = state.Patch.ExeSize;
             patch["exeTicks"] = state.Patch.ExeTicks;
 
+            // 多 asar 表只在真的有内容时写，旧工具读到这个 state 不会多出陌生键。
+            WriteLongMap(patch, "dataOffsets", state.Patch.DataOffsets);
+            WriteLongMap(patch, "asarSizes", state.Patch.AsarSizes);
+            WriteLongMap(patch, "asarTicksByArchive", state.Patch.AsarTicksByArchive);
+
             var entries = new List<Dictionary<string, object>>();
             foreach (var entry in state.Patch.Entries)
             {
                 var item = new Dictionary<string, object>();
                 item["id"] = entry.Id;
+                // 始终写 archive：新工具读旧 state 才能区分“记录在哪个包”。
+                if (!String.IsNullOrEmpty(entry.Archive)) item["archive"] = entry.Archive;
                 item["path"] = entry.Path;
                 item["offset"] = entry.Offset;
                 item["size"] = entry.Size;
@@ -191,14 +274,43 @@ namespace CodexZhLauncher
                     !String.Equals(patch.InstallPath, targetApp, StringComparison.OrdinalIgnoreCase))
                     return false;
 
-                var asarPath = Path.Combine(targetApp, "resources", "app.asar");
                 var exePath = LocalizationPaths.ResolveExecutable(targetApp);
-                if (!File.Exists(asarPath) || !File.Exists(exePath)) return false;
+                if (!File.Exists(exePath)) return false;
 
-                var asar = new FileInfo(asarPath);
+                // 旧 state 只记了 app.asar；新 state 记了所有扫过的包。
+                // 两种都按“记录涉及到的每个 asar 都必须存在且未变”来验。
+                var archiveNames = new List<string>();
+                if (patch.AsarSizes != null)
+                {
+                    foreach (var name in patch.AsarSizes.Keys)
+                    {
+                        if (!String.IsNullOrEmpty(name)) archiveNames.Add(name);
+                    }
+                }
+                if (archiveNames.Count == 0)
+                {
+                    archiveNames.Add(LocalizationPaths.AppAsarName);
+                    // 旧 state 的记录可能其实落在别的包里（理论上不会，但别赌）。
+                    if (patch.Entries != null)
+                    {
+                        foreach (var record in patch.Entries)
+                        {
+                            if (record == null || String.IsNullOrEmpty(record.Archive)) continue;
+                            if (!archiveNames.Contains(record.Archive)) archiveNames.Add(record.Archive);
+                        }
+                    }
+                }
+
+                foreach (var archiveName in archiveNames)
+                {
+                    var archivePath = Path.Combine(targetApp, "resources", archiveName);
+                    if (!File.Exists(archivePath)) return false;
+                    var archiveInfo = new FileInfo(archivePath);
+                    if (archiveInfo.Length != patch.AsarSizeFor(archiveName)) return false;
+                    if (archiveInfo.LastWriteTimeUtc.Ticks != patch.AsarTicksFor(archiveName)) return false;
+                }
+
                 var exe = new FileInfo(exePath);
-                if (asar.Length != patch.AsarSize) return false;
-                if (asar.LastWriteTimeUtc.Ticks != patch.AsarTicks) return false;
                 if (exe.Length != patch.ExeSize) return false;
                 if (exe.LastWriteTimeUtc.Ticks != patch.ExeTicks) return false;
 
@@ -208,11 +320,16 @@ namespace CodexZhLauncher
                 {
                     if (record == null) return false;
                     if (String.IsNullOrEmpty(record.Needle)) return false;
-                    if (!AsarArchive.EntryContains(asarPath, patch.DataOffset,
+                    var recordArchive = String.IsNullOrEmpty(record.Archive)
+                        ? LocalizationPaths.AppAsarName
+                        : record.Archive;
+                    var recordPath = Path.Combine(targetApp, "resources", recordArchive);
+                    var recordDataOffset = patch.DataOffsetFor(recordArchive);
+                    if (!AsarArchive.EntryContains(recordPath, recordDataOffset,
                             record.Offset, record.Size, record.Needle))
                         return false;
                     if (!String.IsNullOrEmpty(record.Context) &&
-                        !AsarArchive.EntryContains(asarPath, patch.DataOffset,
+                        !AsarArchive.EntryContains(recordPath, recordDataOffset,
                             record.Offset, record.Size, record.Context))
                         return false;
                 }
@@ -222,6 +339,19 @@ namespace CodexZhLauncher
             {
                 return false;
             }
+        }
+
+        private static void WriteLongMap(Dictionary<string, object> patch, string key,
+            Dictionary<string, long> source)
+        {
+            if (source == null || source.Count == 0) return;
+            var copy = new Dictionary<string, object>();
+            foreach (var pair in source)
+            {
+                if (String.IsNullOrEmpty(pair.Key)) continue;
+                copy[pair.Key] = pair.Value;
+            }
+            if (copy.Count > 0) patch[key] = copy;
         }
 
         private static JavaScriptSerializer CreateSerializer()

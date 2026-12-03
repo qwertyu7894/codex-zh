@@ -1,11 +1,13 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.IO;
 
 namespace CodexZhLauncher
 {
     internal sealed class PatchEntryRecord
     {
         public string Id;
+        public string Archive;
         public string Path;
         public long Offset;
         public long Size;
@@ -28,7 +30,10 @@ namespace CodexZhLauncher
         public List<PatchRuleResult> Results = new List<PatchRuleResult>();
         public int CriticalMiss;
         public int Errors;
+        /// <summary>旧字段：app.asar 的数据区起点。只保留给单 asar 调用方。</summary>
         public long DataOffset;
+        /// <summary>每个被扫描过的 asar 的数据区起点，键是文件名。</summary>
+        public Dictionary<string, long> DataOffsets = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>一个命中的文件，以及它命中的是哪一种写法。</summary>
@@ -43,17 +48,84 @@ namespace CodexZhLauncher
     /// </summary>
     internal static class AsarPatchPass
     {
+        /// <summary>
+        /// 对单个 asar 跑全部规则（旧入口：测试/DryRun 只读检测用）。
+        /// </summary>
         public static PatchPassResult Run(string asarPath, bool apply, Action<string> progress)
         {
-            var info = AsarArchive.ReadHeader(asarPath);
-            var result = new PatchPassResult { DataOffset = info.DataOffset };
-            Report(progress, String.Format("[信息] asar 头部 {0:N0} 字节，数据区起点 {1:N0}", info.JsonLen, info.DataOffset));
+            var byArchive = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            byArchive[Path.GetFileName(asarPath)] = asarPath;
+            return Run(byArchive, LocalizationRules.All, apply, progress);
+        }
 
-            foreach (var rule in LocalizationRules.All)
+        /// <summary>
+        /// 对一组 asar 跑规则表：每条规则只在自己声明的 asar 里找候选。
+        /// 26.1123 起渲染层拆到了 webview.asar，规则必须知道"去哪扫"。
+        /// 没有对应文件的 asar 直接跳过（旧版没有 webview.asar 是正常的）。
+        /// </summary>
+        public static PatchPassResult Run(IDictionary<string, string> archivesById,
+            IEnumerable<CodexPatchRule> rules, bool apply, Action<string> progress)
+        {
+            var result = new PatchPassResult();
+
+            // 按 asar 分组，同一个文件只读一次头。
+            var grouped = new Dictionary<string, List<CodexPatchRule>>(StringComparer.OrdinalIgnoreCase);
+            var ordered = new List<string>();
+            foreach (var rule in rules)
+            {
+                var name = rule.ArchiveOrDefault;
+                List<CodexPatchRule> bucket;
+                if (!grouped.TryGetValue(name, out bucket))
+                {
+                    bucket = new List<CodexPatchRule>();
+                    grouped[name] = bucket;
+                    ordered.Add(name);
+                }
+                bucket.Add(rule);
+            }
+
+            foreach (var name in ordered)
+            {
+                string asarPath;
+                if (archivesById == null || !archivesById.TryGetValue(name, out asarPath) ||
+                    String.IsNullOrEmpty(asarPath) || !File.Exists(asarPath))
+                {
+                    foreach (var rule in grouped[name])
+                    {
+                        Report(progress, String.Format("[信息] 规则 [{0}] 跳过：{1} 不存在（{2}）",
+                            rule.Id, name, rule.Desc));
+                        result.Results.Add(new PatchRuleResult
+                        {
+                            Id = rule.Id, Desc = rule.Desc, Critical = rule.Critical,
+                            Status = "archive-missing"
+                        });
+                    }
+                    continue;
+                }
+
+                RunOne(asarPath, grouped[name], apply, progress, result);
+            }
+
+            return result;
+        }
+
+        private static void RunOne(string asarPath, List<CodexPatchRule> rules,
+            bool apply, Action<string> progress, PatchPassResult result)
+        {
+            var info = AsarArchive.ReadHeader(asarPath);
+            var archiveName = Path.GetFileName(asarPath);
+            result.DataOffsets[archiveName] = info.DataOffset;
+            // 旧字段只对 app.asar 有意义，保持兼容。
+            if (String.Equals(archiveName, LocalizationPaths.AppAsarName, StringComparison.OrdinalIgnoreCase))
+                result.DataOffset = info.DataOffset;
+            Report(progress, String.Format("[信息] {0} 头部 {1:N0} 字节，数据区起点 {2:N0}",
+                archiveName, info.JsonLen, info.DataOffset));
+
+            foreach (var rule in rules)
             {
                 var candidates = AsarArchive.EntriesInScope(info, rule.Scope, rule.Ext);
-                Report(progress, String.Format("[信息] 规则 [{0}] 在 {1} 下找到 {2} 个候选文件",
-                    rule.Id, rule.Scope, candidates.Count));
+                Report(progress, String.Format("[信息] 规则 [{0}] 在 {1}:{2} 下找到 {3} 个候选文件",
+                    rule.Id, archiveName, rule.Scope, candidates.Count));
 
                 // 同一规则可能有多条挑串（不同版本的压缩产物引号不同），
                 // 任意一条命中即算这个文件命中。
@@ -117,6 +189,7 @@ namespace CodexZhLauncher
                         ruleResult.Entries.Add(new PatchEntryRecord
                         {
                             Id = rule.Id,
+                            Archive = archiveName,
                             Path = alreadyEntry.Path,
                             Offset = alreadyEntry.Offset,
                             Size = alreadyEntry.Size,
@@ -153,6 +226,7 @@ namespace CodexZhLauncher
                         entryRecords.Add(new PatchEntryRecord
                         {
                             Id = rule.Id,
+                            Archive = archiveName,
                             Path = entry.Path,
                             Offset = entry.Offset,
                             Size = entry.Size,
@@ -189,8 +263,6 @@ namespace CodexZhLauncher
                     Status = "ok", Hits = totalHits, Entries = entryRecords
                 });
             }
-
-            return result;
         }
 
         private static PatchNeedle FindNeedle(string asarPath, long dataOffset, AsarEntryRef entry,

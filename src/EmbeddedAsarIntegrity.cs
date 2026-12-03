@@ -33,6 +33,10 @@ namespace CodexZhLauncher
         public static EmbeddedIntegrityResult Update(string appDir, string asarPath, bool apply)
         {
             var result = new EmbeddedIntegrityResult();
+            // 26.1123 起渲染层拆到了 webview.asar，ChatGPT.exe 里会有两条记录：
+            //   {"file":"resources\\app.asar",...} 和 {"file":"resources\\webview.asar",...}
+            // 以前这里写死只认 app.asar；现在按传入的文件名精确匹配对应那一条。
+            var asarName = Path.GetFileName(asarPath);
             string newHash;
             try
             {
@@ -50,8 +54,8 @@ namespace CodexZhLauncher
             var candidates = GetCandidates(appDir);
             foreach (var candidate in candidates)
             {
-                // 一个文件里可能有多条 integrity 记录；app.asar 不一定是第一条。
-                // 逐个查找，直到找到一个合法的 app.asar 记录。
+                // 一个文件里可能有多条 integrity 记录；目标 asar 不一定是第一条。
+                // 逐个查找，直到找到一个合法的、文件名匹配的记录。
                 long searchStart = 0;
                 while (true)
                 {
@@ -89,7 +93,7 @@ namespace CodexZhLauncher
                                 var fileValue = Encoding.ASCII.GetString(
                                     window, RecordMarker.Length, fileEnd - RecordMarker.Length)
                                     .Replace("\\\\", "\\");
-                                if (String.Equals(Path.GetFileName(fileValue), "app.asar",
+                                if (String.Equals(Path.GetFileName(fileValue), asarName,
                                     StringComparison.OrdinalIgnoreCase))
                                 {
                                     int valueOffset = IndexOfBytes(window, ValueMarker, fileEnd);

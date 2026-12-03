@@ -1,4 +1,5 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace CodexZhLauncher
@@ -85,6 +86,9 @@ namespace CodexZhLauncher
 
             // 刻意用 LaunchUnpackaged：商店版也要走 Process.Start 直接跑 exe（"未打包运行"），
             // 只有这条路实测能让 --remote-debugging-port 生效。
+            // 进程数基线必须在启动**之前**取：薄壳启动器会很快退出，
+            // 之后才数的话基线里已经混进了新进程，比较就不准了。
+            var processBaseline = CountCodexProcesses();
             report.ProcessId = AppActivation.LaunchUnpackaged(source, arguments);
             report.Started = true;
 
@@ -95,7 +99,7 @@ namespace CodexZhLauncher
             //
             // 这里**不**盲目加固定延时（那会拖慢每一次正常重启）：
             // 启动后等一小会儿看进程还在不在，早退就说明锁没放掉，等够再重来一次。
-            if (!await WaitStaysAliveAsync(report.ProcessId, LockProbeDelay))
+            if (!await WaitStaysAliveAsync(report.ProcessId, LockProbeDelay, processBaseline))
             {
                 AppLog.Write("inject.early-exit pid=" + report.ProcessId +
                     " —— 疑似单实例锁未释放，等待 " + (int)LockRetryDelay.TotalMilliseconds + "ms 后重试一次");
@@ -304,8 +308,13 @@ namespace CodexZhLauncher
         ///
         /// 刻意用 async + Task.Delay 而不是 Thread.Sleep：本方法在 UI 线程的
         /// 调用链上，阻塞等待会有卡界面的风险。
+        ///
+        /// 26.1123 起 ChatGPT.exe 变成了薄壳启动器：拉起主进程后自己就退出
+        /// （实测 0.6 秒内），只盯启动器 PID 会把每次成功启动都判成早退。
+        /// 所以启动器没了之后不立刻判死，再数一次 Codex 进程族：
+        /// 比启动前多出来就说明主进程已经起来了，照样算活着。
         /// </summary>
-        private static async Task<bool> WaitStaysAliveAsync(uint processId, TimeSpan grace)
+        private static async Task<bool> WaitStaysAliveAsync(uint processId, TimeSpan grace, int baseline)
         {
             try
             {
@@ -317,15 +326,28 @@ namespace CodexZhLauncher
                     {
                         using (var process = System.Diagnostics.Process.GetProcessById(id))
                         {
-                            if (process.HasExited) return false;
+                            if (!process.HasExited)
+                            {
+                                await Task.Delay(150).ConfigureAwait(false);
+                                continue;
+                            }
                         }
                     }
                     catch (ArgumentException)
                     {
-                        return false;   // 进程已经不在了 = 早退
+                        // 启动器已经不在了：走下面的进程族判断，不直接判早退。
                     }
 
-                    await Task.Delay(150).ConfigureAwait(false);
+                    // 启动器退了。给它拉起的子进程一点时间登记到进程表里 /
+                    // 把窗口建出来。两条判据任一成立就算活着：
+                    //   a) 进程数比启动前多（薄壳启动器 fork 出了主进程）；
+                    //   b) 出现了带窗口的 Codex 进程（界面已经起来了）。
+                    for (int i = 0; i < 8; i++)
+                    {
+                        if (CountCodexProcesses() > baseline || HasWindowedCodexProcess()) return true;
+                        await Task.Delay(150).ConfigureAwait(false);
+                    }
+                    return false;
                 }
                 return true;
             }
@@ -335,6 +357,51 @@ namespace CodexZhLauncher
                 AppLog.Write("inject.alive.probe.failed " + ex.Message);
                 return true;
             }
+        }
+
+        /// <summary>
+        /// 数一下当前有多少个 Codex/ChatGPT 进程（任何路径、任何版本）。
+        /// 只用来比较"启动前后是否变多了"，不区分是哪个实例。
+        /// </summary>
+        /// <summary>有没有带主窗口的 Codex/ChatGPT 进程（= 界面已经起来了）。</summary>
+        private static bool HasWindowedCodexProcess()
+        {
+            foreach (var name in new[] { "Codex", "ChatGPT" })
+            {
+                try
+                {
+                    foreach (var process in System.Diagnostics.Process.GetProcessesByName(name))
+                    {
+                        try
+                        {
+                            if (process.MainWindowHandle != IntPtr.Zero) return true;
+                        }
+                        finally { process.Dispose(); }
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private static int CountCodexProcesses()
+        {
+            var seen = new HashSet<int>();
+            foreach (var name in new[] { "Codex", "ChatGPT" })
+            {
+                try
+                {
+                    foreach (var process in System.Diagnostics.Process.GetProcessesByName(name))
+                    {
+                        try { seen.Add(process.Id); } finally { process.Dispose(); }
+                    }
+                }
+                catch
+                {
+                    // 某个名字查不到不算错，另一个名字能查到就行。
+                }
+            }
+            return seen.Count;
         }
 
         private static void Report(Action<string> callback, string message)

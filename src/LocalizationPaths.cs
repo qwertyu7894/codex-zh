@@ -9,6 +9,18 @@ namespace CodexZhLauncher
     /// </summary>
     internal static class LocalizationPaths
     {
+        /// <summary>主进程包。26.1123 之前渲染层也在这里。</summary>
+        public const string AppAsarName = "app.asar";
+
+        /// <summary>
+        /// 渲染层包。26.1123 起从 app.asar 拆出来独立成文件；
+        /// 旧版没有这个文件，规则表里指向它的规则会自然落空（非关键）。
+        /// </summary>
+        public const string WebviewAsarName = "webview.asar";
+
+        /// <summary>resources 目录下可能承载补丁点的 asar 文件名，按优先级排列。</summary>
+        public static readonly string[] PatchableAsarNames = { WebviewAsarName, AppAsarName };
+
         private static string UserProfile
         {
             get
