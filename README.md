@@ -9,6 +9,23 @@
 当前版本见 [`CHANGELOG.md`](CHANGELOG.md)，
 版本号唯一来源是 `src/AppInfo.cs` 的 `AppInfo.Version`。
 
+### 已验证支持的 Codex 版本
+
+| Codex 版本 | 打包结构 | 工具版本 | 验证 |
+| --- | --- | --- | --- |
+| `26.1215.9514.0` | owl 运行时（内嵌 Chromium 159），程序在 `app\`，asar 在 `app\resources\` | v1.4.8 | 2026-12-23 两条路线实测通过 |
+| `26.1123.12889.0` | Electron，渲染层拆到 `webview.asar` | v1.4.8 | 两条路线实测通过 |
+| `26.1111.2228.0` | Electron，渲染层在 `app.asar` | v1.4.6 起 | 规则命中、门禁全绿 |
+
+说明：
+
+- 注入路线作用在**正在跑的那个版本**上，Codex 小版本升级一般不用重打。
+- 磁盘补丁路线靠**挑串**（`"enable_i18n",!1`）。Codex 改打包结构时工具能自动跟上
+  （已经历 `app.asar` → `webview.asar` → `app\resources\` 三次），但 OpenAI 哪天
+  改了开关的写法，补丁会报"补丁未命中"——那时需要更新 `src/LocalizationRules.cs`。
+- 新版 Codex 出来后怎么确认还支不支持，见 [`PROJECT_INDEX.md`](PROJECT_INDEX.md)
+  "适配 Codex 新版本"一条。
+
 版本号怎么进位、标签怎么打、发一次版走哪些步 —— 见
 [`docs/VERSIONING.md`](docs/VERSIONING.md)。发布前跑
 `.\scripts\verify-version.ps1` 可以确认版本号没对不上。
