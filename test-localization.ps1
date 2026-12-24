@@ -21,6 +21,7 @@ $sources = @(
     (Join-Path $repoRoot 'tests\LocalizationHarness.cs'),
     (Join-Path $repoRoot 'tests\CopyCleanupTests.cs'),
     (Join-Path $repoRoot 'tests\LegacyCopyDiscoveryTests.cs'),
+    (Join-Path $repoRoot 'tests\CopyLockTests.cs'),
     (Join-Path $repoRoot 'src\Models.cs'),
     (Join-Path $repoRoot 'src\AppLog.cs'),
     (Join-Path $repoRoot 'src\Diagnostics.cs'),
@@ -39,7 +40,8 @@ $sources = @(
     (Join-Path $repoRoot 'src\NativePackageLocator.cs'),
     (Join-Path $repoRoot 'src\CodexInstallLocator.cs'),
     (Join-Path $repoRoot 'src\ShortcutService.cs'),
-    (Join-Path $repoRoot 'src\PatchInstaller.cs')
+    (Join-Path $repoRoot 'src\PatchInstaller.cs'),
+    (Join-Path $repoRoot 'src\CopyLock.cs')
 )
 
 $cscArgs = @(
@@ -63,6 +65,8 @@ Write-Output ('harness=' + $outExe)
 if ($SelfTest) {
     & $outExe copy-cleanup-self-test
     if ($LASTEXITCODE -ne 0) { throw "copy cleanup tests failed: $LASTEXITCODE" }
+    & $outExe copy-lock-self-test
+    if ($LASTEXITCODE -ne 0) { throw "copy lock tests failed: $LASTEXITCODE" }
     $asar = Join-Path ([System.IO.Path]::GetTempPath()) ('codexzh-selftest-' + [guid]::NewGuid().ToString('N') + '.asar')
     try {
         $bytes = New-Object byte[] 32

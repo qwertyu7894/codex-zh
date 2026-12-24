@@ -31,6 +31,7 @@ namespace CodexZhLauncher
         private readonly SolidColorBrush Success = Brush("#34C759");       // systemGreen，仅用于状态点
         private readonly SolidColorBrush TextPrimary = Brush("#1D1D1F");
         private readonly SolidColorBrush TextSecondary = Brush("#6E6E73");
+        private readonly SolidColorBrush TextTertiary = Brush("#8E8E93");   // 状态详情的标签列
         private readonly SolidColorBrush BorderColor = Brush("#E5E5EA");   // 发丝线
         private readonly SolidColorBrush CanvasColor = Brush("#FFFFFF");
         private readonly SolidColorBrush LogColor = Brush("#F7F7F9");      // 日志卡片：比白底深一档
@@ -42,6 +43,9 @@ namespace CodexZhLauncher
         private Ellipse statusDot;
         private TextBlock statusText;
         private TextBlock detailText;
+        private Grid detailGrid;          // 结构化详情（标签 + 值）
+        private TextBlock[] detailKeys;   // 标签列
+        private TextBlock[] detailValues; // 值列
         private TextBlock primaryLabel;
         private Button primaryButton;
         private ProgressBar progress;
@@ -78,7 +82,7 @@ namespace CodexZhLauncher
             Title = AppInfo.BrandName;
             Width = 820;
             Height = 620;
-            MinWidth = 680;
+            MinWidth = 720;
             MinHeight = 500;
             ResizeMode = ResizeMode.CanResize;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -98,9 +102,9 @@ namespace CodexZhLauncher
                 AppendLog("工具已启动，正在检测 Codex Desktop。", TextSecondary);
                 await DetectInstallAsync();
                 stateTimer.Start();
-                // 本工具**不在启动时联网**。更新由用户自己触发，见「关于与更新」。
+                // 本工具**不在启动时联网**。更新由用户自己触发，点主按钮下方的「检查更新」。
                 // 代价是不主动点就不知道有新版本，所以这里明说一句。
-                AppendLog("想检查新版本：点右上角「关于与更新」。", TextSecondary);
+                AppendLog("想检查新版本：点「检查更新」。", TextSecondary);
             };
             Closed += delegate { stateTimer.Stop(); };
         }
@@ -109,49 +113,47 @@ namespace CodexZhLauncher
         {
             var root = new Grid
             {
-                Margin = new Thickness(30, 24, 30, 28),
+                Margin = new Thickness(32, 24, 32, 28),
                 Background = CanvasColor
             };
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 0 顶栏
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 1 状态 + 主操作
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 2 进度条
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 3 日志标题
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });   // 4 日志
 
             AddAt(root, BuildHeader(), 0);
-            AddAt(root, BuildStatus(), 1);
-            AddAt(root, BuildAction(), 2);
+            AddAt(root, BuildHero(), 1);
 
             progress = new ProgressBar
             {
                 Height = 2,
-                Margin = new Thickness(0, 0, 0, 19),
+                Margin = new Thickness(0, 0, 0, 18),
                 BorderThickness = new Thickness(0),
                 Background = BorderColor,
                 Foreground = Accent,
                 IsIndeterminate = true,
                 Opacity = 0
             };
-            AddAt(root, progress, 3);
-            AddAt(root, BuildLogHeader(), 4);
-            AddAt(root, BuildLogPanel(), 5);
+            AddAt(root, progress, 2);
+            AddAt(root, BuildLogHeader(), 3);
+            AddAt(root, BuildLogPanel(), 4);
             return root;
         }
 
         private UIElement BuildHeader()
         {
-            var grid = new Grid { Margin = new Thickness(0, 0, 0, 22) };
+            var grid = new Grid { Margin = new Thickness(0, 0, 0, 20) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             logoImage = new Image
             {
-                Width = 40,
-                Height = 40,
+                Width = 36,
+                Height = 36,
                 Stretch = Stretch.Uniform,
-                Margin = new Thickness(0, 0, 13, 0),
+                Margin = new Thickness(0, 0, 12, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             Grid.SetColumn(logoImage, 0);
@@ -161,102 +163,198 @@ namespace CodexZhLauncher
             {
                 Text = AppInfo.BrandName,
                 Foreground = TextPrimary,
-                FontSize = 21,
+                FontSize = 20,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center
             };
             Grid.SetColumn(title, 1);
             grid.Children.Add(title);
 
-            var tools = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            // 上游的赞助位已移除（自研分支，不挂第三方赞助链接）
-            tools.Children.Add(new TextBlock
-            {
-                Text = "v" + AppInfo.Version,
-                Foreground = TextSecondary,
-                FontSize = 12,
-                Margin = new Thickness(0, 0, 9, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            var aboutButton = BuildIconButton("\uE946", "关于与更新");
+            var aboutButton = BuildIconButton("\uE946", "关于");
             aboutButton.Click += delegate
             {
                 new AboutWindow(this).ShowDialog();
             };
-            tools.Children.Add(aboutButton);
-            Grid.SetColumn(tools, 2);
-            grid.Children.Add(tools);
+            Grid.SetColumn(aboutButton, 2);
+            grid.Children.Add(aboutButton);
             return grid;
         }
 
-        private UIElement BuildStatus()
+        /// <summary>
+        /// 状态区：左边是唯一的主动作，右边用一句话说清"现在是什么情况"。
+        /// 更新入口紧贴主按钮下方 —— 找得到，但不抢主操作的视线。
+        /// </summary>
+        private UIElement BuildHero()
         {
             var border = new Border
             {
                 BorderBrush = BorderColor,
                 BorderThickness = new Thickness(0, 1, 0, 1),
-                Padding = new Thickness(0, 17, 0, 18),
-                Margin = new Thickness(0, 0, 0, 20)
+                Padding = new Thickness(0, 22, 0, 22)
             };
             var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 0 主操作
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 1 竖分隔线
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });   // 2 状态
+
+            var actions = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 0, 0, 0)
+            };
+            primaryButton = BuildPrimaryButton();
+            actions.Children.Add(primaryButton);
+            actions.Children.Add(BuildUpdateRow());
+            Grid.SetColumn(actions, 0);
+            grid.Children.Add(actions);
+
+            // 竖分隔线：按钮和状态各自成块，不再挤在一起
+            var divider = new Border
+            {
+                Width = 1,
+                Background = BorderColor,
+                Margin = new Thickness(32, 0, 32, 0),
+                VerticalAlignment = VerticalAlignment.Stretch
+            };
+            Grid.SetColumn(divider, 1);
+            grid.Children.Add(divider);
+
+            var statusGrid = new Grid { VerticalAlignment = VerticalAlignment.Top };
+            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             statusDot = new Ellipse
             {
                 Width = 8,
                 Height = 8,
                 Fill = TextSecondary,
-                Margin = new Thickness(1, 6, 13, 0),
+                Margin = new Thickness(1, 7, 13, 0),
                 VerticalAlignment = VerticalAlignment.Top
             };
             Grid.SetColumn(statusDot, 0);
-            grid.Children.Add(statusDot);
+            statusGrid.Children.Add(statusDot);
 
             var stack = new StackPanel();
             statusText = new TextBlock
             {
                 Text = "正在检测 Codex",
                 Foreground = TextPrimary,
-                FontSize = 15,
+                FontSize = 16,
                 FontWeight = FontWeights.SemiBold,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextWrapping = TextWrapping.Wrap
             };
+            // 详情默认是结构化的「标签 + 值」三行；SetStatus 传的普通文案走 detailText。
+            detailGrid = BuildDetailGrid();
             detailText = new TextBlock
             {
                 Text = "",
                 Foreground = TextSecondary,
                 FontSize = 12,
                 Margin = new Thickness(0, 6, 0, 0),
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextWrapping = TextWrapping.Wrap,
+                Visibility = Visibility.Collapsed
             };
             stack.Children.Add(statusText);
+            stack.Children.Add(detailGrid);
             stack.Children.Add(detailText);
             Grid.SetColumn(stack, 1);
-            grid.Children.Add(stack);
+            statusGrid.Children.Add(stack);
+            Grid.SetColumn(statusGrid, 2);
+            grid.Children.Add(statusGrid);
+
             border.Child = grid;
             return border;
         }
 
-        private UIElement BuildAction()
+        /// <summary>
+        /// 结构化详情：左边一列灰色小标签，右边一列值。最多三行，多的折叠掉。
+        /// </summary>
+        private Grid BuildDetailGrid()
         {
-            var grid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            var grid = new Grid { Margin = new Thickness(0, 9, 0, 0) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            primaryButton = BuildPrimaryButton();
-            Grid.SetColumn(primaryButton, 0);
-            grid.Children.Add(primaryButton);
+            detailKeys = new TextBlock[3];
+            detailValues = new TextBlock[3];
+            for (int i = 0; i < 3; i++)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var key = new TextBlock
+                {
+                    Foreground = TextTertiary,
+                    FontSize = 12,
+                    Margin = new Thickness(0, 0, 14, 5),
+                    VerticalAlignment = VerticalAlignment.Top
+                };
+                Grid.SetRow(key, i);
+                Grid.SetColumn(key, 0);
+                grid.Children.Add(key);
+                detailKeys[i] = key;
+
+                var value = new TextBlock
+                {
+                    Foreground = TextSecondary,
+                    FontSize = 12,
+                    Margin = new Thickness(0, 0, 0, 5),
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Top
+                };
+                Grid.SetRow(value, i);
+                Grid.SetColumn(value, 1);
+                grid.Children.Add(value);
+                detailValues[i] = value;
+            }
             return grid;
+        }
+
+        /// <summary>用结构化的「标签 + 值」显示详情；pairs 为 null 时退回纯文字。</summary>
+        private void SetDetail(string[][] pairs)
+        {
+            if (pairs == null || pairs.Length == 0)
+            {
+                detailGrid.Visibility = Visibility.Collapsed;
+                detailText.Visibility = Visibility.Visible;
+                return;
+            }
+            detailText.Visibility = Visibility.Collapsed;
+            detailGrid.Visibility = Visibility.Visible;
+            for (int i = 0; i < detailKeys.Length; i++)
+            {
+                var has = i < pairs.Length && !String.IsNullOrWhiteSpace(pairs[i][1]);
+                detailKeys[i].Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+                detailValues[i].Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+                if (has)
+                {
+                    detailKeys[i].Text = pairs[i][0];
+                    detailValues[i].Text = pairs[i][1];
+                }
+            }
+        }
+
+        private UIElement BuildUpdateRow()
+        {
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 8, 0, 0)
+            };
+            row.Children.Add(new TextBlock
+            {
+                Text = "v" + AppInfo.Version,
+                Foreground = TextSecondary,
+                FontSize = 12,
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            row.Children.Add(BuildUpdateButton());
+            return row;
         }
 
         private UIElement BuildLogHeader()
         {
-            var grid = new Grid { Margin = new Thickness(0, 0, 0, 9) };
+            var grid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.Children.Add(new TextBlock
@@ -267,7 +365,15 @@ namespace CodexZhLauncher
                 VerticalAlignment = VerticalAlignment.Center
             });
 
-            var openLogButton = BuildIconButton("\uE838", "打开日志目录");
+            var openLogButton = BuildOpenLogLink();
+            Grid.SetColumn(openLogButton, 1);
+            grid.Children.Add(openLogButton);
+            return grid;
+        }
+
+        private Button BuildOpenLogLink()
+        {
+            var openLogButton = BuildTextLink("打开日志目录", TextSecondary);
             openLogButton.Click += delegate
             {
                 Directory.CreateDirectory(AppLog.DirectoryPath);
@@ -277,9 +383,7 @@ namespace CodexZhLauncher
                     UseShellExecute = true
                 });
             };
-            Grid.SetColumn(openLogButton, 1);
-            grid.Children.Add(openLogButton);
-            return grid;
+            return openLogButton;
         }
 
         private UIElement BuildLogPanel()
@@ -289,7 +393,7 @@ namespace CodexZhLauncher
                 Background = LogColor,
                 BorderBrush = BorderColor,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(5)
+                CornerRadius = new CornerRadius(8)
             };
             logBox = new RichTextBox
             {
@@ -298,10 +402,10 @@ namespace CodexZhLauncher
                 Background = Brushes.Transparent,
                 Foreground = TextPrimary,
                 BorderThickness = new Thickness(0),
-                Padding = new Thickness(13, 11, 13, 11),
+                Padding = new Thickness(16, 13, 16, 13),
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                FontFamily = new FontFamily("Consolas"),
+                FontFamily = new FontFamily("Consolas, Microsoft YaHei UI"),
                 FontSize = 12
             };
             logBox.Document.Blocks.Clear();
@@ -346,7 +450,7 @@ namespace CodexZhLauncher
             var button = new Button
             {
                 Content = content,
-                Width = 218,
+                Width = 200,
                 Height = 44,
                 Background = Accent,
                 BorderThickness = new Thickness(0),
@@ -411,6 +515,100 @@ namespace CodexZhLauncher
             return template;
         }
 
+        private Button BuildUpdateButton()
+        {
+            // 矢量刷新箭头：不用 Segoe MDL2 字形（部分机器上小字号会缺笔画）
+            var icon = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M17.65,6.35 C16.2,4.9 14.21,4 12,4 C7.58,4 4.01,7.58 4.01,12 C4.01,16.42 7.58,20 12,20 C15.73,20 18.84,17.45 19.73,14 L17.65,14 C16.83,16.33 14.61,18 12,18 C8.69,18 6,15.31 6,12 C6,8.69 8.69,6 12,6 C13.66,6 15.14,6.69 16.22,7.78 L13,11 L20,11 L20,4 L17.65,6.35 Z"),
+                Width = 12,
+                Height = 12,
+                Stretch = Stretch.Uniform,
+                Margin = new Thickness(0, 0, 5, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var label = new TextBlock
+            {
+                Text = "检查更新",
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            TextOptions.SetTextFormattingMode(label, TextFormattingMode.Display);
+            var foregroundBinding = new Binding("Foreground")
+            {
+                RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(Button), 1)
+            };
+            icon.SetBinding(System.Windows.Shapes.Path.FillProperty, foregroundBinding);
+            label.SetBinding(TextBlock.ForegroundProperty, foregroundBinding);
+
+            var content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            content.Children.Add(icon);
+            content.Children.Add(label);
+
+            var button = new Button
+            {
+                Content = content,
+                Height = 26,
+                Padding = new Thickness(7, 0, 7, 0),
+                Background = Brushes.Transparent,
+                Foreground = Accent,
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand,
+                ToolTip = "检查 " + AppInfo.BrandName + " 工具的新版本",
+                Template = CreateTextLinkTemplate()
+            };
+            button.Click += delegate
+            {
+                new AboutWindow(this, true).ShowDialog();
+            };
+            return button;
+        }
+
+        /// <summary>次要动作用文字链接：默认无底色无边框，悬停才浮出浅灰圆角底。</summary>
+        private Button BuildTextLink(string text, Brush foreground)
+        {
+            var label = new TextBlock
+            {
+                Text = text,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            TextOptions.SetTextFormattingMode(label, TextFormattingMode.Display);
+            label.SetBinding(TextBlock.ForegroundProperty, new Binding("Foreground")
+            {
+                RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(Button), 1)
+            });
+            return new Button
+            {
+                Content = label,
+                Height = 26,
+                Padding = new Thickness(7, 0, 7, 0),
+                Background = Brushes.Transparent,
+                Foreground = foreground,
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand,
+                Template = CreateTextLinkTemplate()
+            };
+        }
+
+        private ControlTemplate CreateTextLinkTemplate()
+        {
+            var template = CreateButtonTemplate(4);
+            var hover = new Trigger { Property = Button.IsMouseOverProperty, Value = true };
+            hover.Setters.Add(new Setter(Border.BackgroundProperty, Brush("#F2F2F7"), "ButtonBorder"));
+            template.Triggers.Add(hover);
+            var pressed = new Trigger { Property = Button.IsPressedProperty, Value = true };
+            pressed.Setters.Add(new Setter(Border.BackgroundProperty, BorderColor, "ButtonBorder"));
+            template.Triggers.Add(pressed);
+            return template;
+        }
+
         private ControlTemplate CreateIconButtonTemplate()
         {
             var template = CreateButtonTemplate(4);
@@ -426,6 +624,8 @@ namespace CodexZhLauncher
             var border = new FrameworkElementFactory(typeof(Border));
             border.Name = "ButtonBorder";
             border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
+            border.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Button.BorderBrushProperty));
+            border.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Button.BorderThicknessProperty));
             border.SetValue(Border.CornerRadiusProperty, new CornerRadius(cornerRadius));
             var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
             presenter.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
@@ -654,13 +854,20 @@ namespace CodexZhLauncher
             {
                 // 有副本就直接用它：启动只要 1 秒，而且 Codex 升级后磁盘补丁路线
                 // 会自动重拷。不再每次先空等 40 多秒去试注定失败的注入。
-                SetStatus("已就绪 · 使用本地化副本",
-                    source + " · 启动时直接使用已汉化的本地化副本（约 2 GB）；Codex 升级后会自动重新复制",
-                    Success);
+                SetStatus("已就绪 · 使用本地化副本", new[]
+                {
+                    new[] { "来源", source },
+                    new[] { "启动方式", "直接使用已汉化的本地化副本（约 2 GB）" },
+                    new[] { "升级后", "Codex 升级后自动重新复制" }
+                }, Success);
             }
             else
             {
-                SetStatus("已就绪", source + " · 首次启动会先尝试运行时注入，失败则复制副本并打补丁", Success);
+                SetStatus("已就绪", new[]
+                {
+                    new[] { "来源", source },
+                    new[] { "启动方式", "先尝试运行时注入，失败则复制副本并打补丁" }
+                }, Success);
             }
             primaryLabel.Text = "汉化并启动";
             primaryButton.IsEnabled = true;
@@ -1076,9 +1283,20 @@ namespace CodexZhLauncher
 
         private void SetStatus(string title, string detail, Brush color)
         {
+            SetDetail(null);
             statusText.Text = title;
             detailText.Text = detail ?? "";
             detailText.ToolTip = String.IsNullOrWhiteSpace(detail) ? null : detail;
+            statusDot.Fill = color;
+        }
+
+        /// <summary>结构化状态：详情按「标签 + 值」分行显示，适合"已就绪"这类信息量大的状态。</summary>
+        private void SetStatus(string title, string[][] pairs, Brush color)
+        {
+            statusText.Text = title;
+            SetDetail(pairs);
+            detailText.Text = "";
+            detailText.ToolTip = null;
             statusDot.Fill = color;
         }
 
@@ -1090,7 +1308,7 @@ namespace CodexZhLauncher
                 return;
             }
             if (logBox == null || String.IsNullOrWhiteSpace(message)) return;
-            var paragraph = new Paragraph { Margin = new Thickness(0, 0, 0, 5) };
+            var paragraph = new Paragraph { Margin = new Thickness(0, 0, 0, 6) };
             paragraph.Inlines.Add(new Run(DateTime.Now.ToString("HH:mm:ss") + "  ") { Foreground = TextSecondary });
             paragraph.Inlines.Add(new Run(message) { Foreground = color });
             logBox.Document.Blocks.Add(paragraph);

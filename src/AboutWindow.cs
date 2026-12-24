@@ -31,7 +31,7 @@ namespace CodexZhLauncher
         private static readonly Brush TextSecondary = Brush("#6E6E73");
         private static readonly Brush Accent = Brush("#0071E3");
 
-        public AboutWindow(Window owner)
+        public AboutWindow(Window owner, bool autoCheckUpdate = false)
         {
             Owner = owner;
             Title = "关于 " + AppInfo.BrandName;
@@ -146,6 +146,10 @@ namespace CodexZhLauncher
             root.Children.Add(footer);
 
             Content = root;
+            if (autoCheckUpdate)
+            {
+                Loaded += async delegate { await CheckNowAsync(); };
+            }
         }
 
         // 标题栏跟随浅色主题（与主窗口一致）

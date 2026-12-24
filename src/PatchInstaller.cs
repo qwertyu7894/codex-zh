@@ -85,9 +85,20 @@ namespace CodexZhLauncher
         public static InstallOutcome Install(InstallRequest request)
         {
             var outcome = new InstallOutcome();
+
+            // 整段安装（复制 → 挪旧 → 启用新副本 → 删旧 → 打补丁 → 写 state）必须在
+            // 同一把跨进程锁里跑：两个进程同时改副本目录会互相踩，最后磁盘上留下两份。
+            // 锁在入口拿，state.json 也就在锁内读取 —— 后一个进程等到锁时读到的是
+            // 前一个进程刚写的新 state，才会正确跳过复制、走快路径。
+            var root = String.IsNullOrWhiteSpace(request.RootDir)
+                ? DefaultRootDir()
+                : Path.GetFullPath(request.RootDir);
             try
             {
-                return InstallCore(request, outcome);
+                using (CopyLock.Acquire(root, request.Progress))
+                {
+                    return InstallCore(request, outcome);
+                }
             }
             catch (Exception ex)
             {
@@ -171,6 +182,10 @@ namespace CodexZhLauncher
                 else
                     nowVersion = CodexInstallLocator.GetVersion(localizedAppDir);
                 Report(request.Progress, "[警告] 未检测到源安装，使用现有本地化副本继续。");
+
+                // 源安装卸载后不会再走 HandleStoreCopy，残骸（app.old-* / app.copying-*，
+                // 每个约 2 GB）就再也没人清了。这里补一次清理，让"上次中断"能自愈。
+                CleanupStaleCopyDirectories(targetApp, request.Progress);
             }
             else if (String.Equals(found.Kind, "store", StringComparison.OrdinalIgnoreCase) ||
                      !FileSystemUtils.IsDirectoryWritable(found.AppDir))
@@ -599,8 +614,7 @@ namespace CodexZhLauncher
                 }
             }
 
-            Report(request.Progress, "[成功] 复制完成，耗时 " +
-                String.Format(CultureInfo.CurrentCulture, "{0:N0}", stopwatch.Elapsed.TotalSeconds) + " 秒");
+            Report(request.Progress, "[成功] 本地化副本已更新。");
         }
 
         // 杀软/索引器会在刚写完的文件上临时持有句柄：目录改名、删除都会报“访问被拒绝”。
